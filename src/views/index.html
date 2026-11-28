@@ -22,8 +22,25 @@
 
         <!-- model selection and setting buttons -->
         <nav class="top-actions" aria-label="Application actions">
-            <button class="model-picker" id="model-picker" type="button" aria-label="Model Selection">Model <strong id="what-model">Ollama 3.2</strong><span> <i class="fa-solid fa-angle-down"></i></span></button>
-            <button class="icon-button" id="settings" type="button" aria-label="Settings"><i class="fa-solid fa-gear"></i></button>
+            <div class="model-picker-wrap">
+                <button class="model-picker" id="model-picker" type="button" aria-label="Model Selection" aria-haspopup="menu" aria-expanded="false" aria-controls="model-menu">
+                    Model <strong id="what-model">Ollama 3.2</strong><i class="fa-solid fa-angle-down" aria-hidden="true"></i>
+                </button>
+                <div class="model-menu" id="model-menu" role="menu" aria-label="Available models" hidden>
+                    <p class="model-menu-heading">Available models</p>
+                    <button class="model-option selected" type="button" role="menuitemradio" aria-checked="true" data-model="llama3.2" data-model-label="Ollama 3.2">
+                        <span><strong>Ollama 3.2</strong><small>Current model</small></span>
+                        <i class="fa-solid fa-check" aria-hidden="true"></i>
+                    </button>
+                    <button class="model-option" type="button" role="menuitemradio" aria-checked="false" disabled>
+                        <span><strong>Qwen 2.5</strong><small>Coming soon</small></span>
+                    </button>
+                    <button class="model-option" type="button" role="menuitemradio" aria-checked="false" disabled>
+                        <span><strong>Gemma 2</strong><small>Coming soon</small></span>
+                    </button>
+                </div>
+            </div>
+            <button class="icon-button" id="settings" type="button" aria-label="Settings" aria-haspopup="dialog" aria-controls="settings-dialog"><i class="fa-solid fa-gear"></i></button>
         </nav>
     </header>
 
@@ -120,6 +137,47 @@
             </div>
         </aside>
     </main>
+
+    <dialog class="settings-dialog" id="settings-dialog" aria-labelledby="settings-title">
+        <form class="settings-form" id="settings-form">
+            <header class="settings-dialog-heading">
+                <div>
+                    <p class="eyebrow">Preferences</p>
+                    <h2 id="settings-title">Settings</h2>
+                </div>
+                <button class="settings-close" id="settings-close" type="button" aria-label="Close settings">
+                    <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                </button>
+            </header>
+
+            <section class="settings-section" aria-labelledby="appearance-heading">
+                <h3 id="appearance-heading">Appearance</h3>
+                <p>Choose the colors used across the reviewer.</p>
+                <div class="theme-options" role="group" aria-label="Appearance theme">
+                    <button class="theme-option" type="button" data-theme-choice="dark" aria-pressed="true">
+                        <i class="fa-solid fa-moon" aria-hidden="true"></i>
+                        <span>Dark</span>
+                    </button>
+                    <button class="theme-option" type="button" data-theme-choice="light" aria-pressed="false">
+                        <i class="fa-solid fa-sun" aria-hidden="true"></i>
+                        <span>Light</span>
+                    </button>
+                </div>
+            </section>
+
+            <section class="settings-section" aria-labelledby="context-heading">
+                <h3 id="context-heading">Extra context for reviews</h3>
+                <p>Share details that help explain your perspective, such as your role or company. This stays in this browser and is sent with review requests. Do not add confidential details.</p>
+                <label for="user-context">Background note</label>
+                <textarea id="user-context" name="user-context" rows="5" maxlength="4000" placeholder="I'm a financial advisor working at XYZ Inc., ..."></textarea>
+            </section>
+
+            <footer class="settings-actions">
+                <button class="settings-cancel" id="settings-cancel" type="button">Cancel</button>
+                <button class="settings-save" type="submit">Save settings</button>
+            </footer>
+        </form>
+    </dialog>
 
     <!-- scripts -->
     <script src="/scripts/index.js" type="module"></script>

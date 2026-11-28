@@ -1,6 +1,8 @@
 import { get, q } from "./utils/elem.js";
 import { escapeHtml, formatBytes, extensionOf, fileIcon } from "./utils/format.js";
 import { downloadTextFile, printSummaryPdf } from "./utils/export.js";
+import { extractCitationReferences, findLooseMatch, findSourcePassage, keywords } from "./utils/citations.js";
+import { applyTheme, getSavedContext, getSavedTheme, saveContext, saveTheme } from "./utils/settings.js";
 
 // elements
 const tabs = q(".tab", document, true);
@@ -11,8 +13,18 @@ const fileList = get("#file-list");
 const documentViewer = q(".document-viewer");
 const reviewTab = get("#review-tab");
 const runButton = get("#run");
+const runWrapper = q(".run-wrapper");
 const reviewStatus = q(".review-status");
 const breadcrumbs = q(".breadcrumbs");
+const documentPanel = q(".document-panel");
+const modelPicker = get("#model-picker");
+const modelMenu = get("#model-menu");
+const selectedModel = get("#what-model");
+const settingsButton = get("#settings");
+const settingsDialog = get("#settings-dialog");
+const settingsForm = get("#settings-form");
+const settingsContext = get("#user-context");
+const themeChoices = q(".theme-option", settingsDialog, true);
 const acceptedExtensions = new Set(["pdf", "txt", "doc", "docx"]);
 const maxFileSize = 25 * 1024 * 1024;
 
@@ -20,6 +32,9 @@ const maxFileSize = 25 * 1024 * 1024;
 let projectNumber = 0;
 let activeProject = null;
 let previewUrl = null;
+let pendingTheme = getSavedTheme();
+
+applyTheme(pendingTheme);
 
 // more elements
 const fileListActions = get("#file-list-actions");
@@ -37,6 +52,73 @@ const exportPdfButton = get("#export-pdf");
  */
 function isSupported(file) {
     return acceptedExtensions.has(extensionOf(file));
+}
+
+function showLoadingOverlay(message) {
+    hideLoadingOverlay();
+    documentPanel.setAttribute("aria-busy", "true");
+    const overlay = document.createElement("div");
+    overlay.className = "document-loading-overlay";
+    overlay.setAttribute("role", "status");
+    overlay.setAttribute("aria-live", "polite");
+    overlay.innerHTML = `
+        <div class="document-loading-content">
+            <i class="fa-solid fa-spinner is-spinning" aria-hidden="true"></i>
+            <strong>${escapeHtml(message)}</strong>
+            <span>This may take a little while.</span>
+        </div>
+    `;
+    documentPanel.append(overlay);
+}
+
+function hideLoadingOverlay() {
+    documentPanel.querySelector(".document-loading-overlay")?.remove();
+    documentPanel.setAttribute("aria-busy", "false");
+}
+
+/**
+ * marks the chosen theme.
+ * @param {string} theme the chosen theme.
+ */
+function selectTheme(theme) {
+    pendingTheme = theme;
+    applyTheme(theme);
+    themeChoices.forEach(button => {
+        const selected = button.dataset.themeChoice === theme;
+        button.classList.toggle("selected", selected);
+        button.setAttribute("aria-pressed", String(selected));
+    });
+}
+
+/**
+ * opens the settings panel.
+ */
+function openSettings() {
+    settingsContext.value = getSavedContext();
+    selectTheme(getSavedTheme());
+    settingsDialog.showModal();
+}
+
+/**
+ * puts the saved theme back after cancel.
+ */
+function restoreSettingsTheme() {
+    selectTheme(getSavedTheme());
+}
+
+function setBreadcrumbs(...segments) {
+    breadcrumbs.replaceChildren();
+    const root = document.createElement("span");
+    root.textContent = "My documents";
+    breadcrumbs.append(root);
+
+    segments.forEach(segment => {
+        const separator = document.createElement("b");
+        separator.textContent = "/";
+        const item = document.createElement("strong");
+        item.textContent = segment;
+        breadcrumbs.append(separator, item);
+    });
 }
 
 /**
@@ -61,6 +143,10 @@ function setReviewOverview(project) {
                 <div><strong>${formatBytes(totalSize)}</strong><span>Total size</span></div>
                 <div><strong>${project.type === "folder" ? "Folder" : "Project"}</strong><span>Source</span></div>
             </div>
+            <div class="initial-focus">
+                <label class="initial-prompt-label" for="initial-prompt">Initial summary focus <span>Optional</span></label>
+                <textarea id="initial-prompt" rows="3" placeholder="Focus on risks, key calculations, or missing evidence...">${escapeHtml(project.initialPrompt || "")}</textarea>
+            </div>
             <div class="overview-section">
                 <h4>Files included</h4>
                 <div class="review-file-list">
@@ -79,21 +165,25 @@ function setReviewOverview(project) {
 }
 
 /**
- * adds entry to history of the active project and renders the history tab
- * @param {*} action 
- * @param {*} detail 
- * @returns 
+ * adds a new summary version to the active project and renders the history tab.
  */
-function addHistory(action, detail) {
-    if(!activeProject) return;
-    activeProject.history ||= [];
-    activeProject.history.unshift({
-        id: `${Date.now()}-${activeProject.history.length}`,
-        action,
-        detail,
-        time: new Date(),
-    });
+function addVersion(summary, model, confidence, prompt = "") {
+    activeProject.versions ||= [];
+    const version = {
+        id: `${Date.now()}-${activeProject.versions.length}`,
+        number: activeProject.versions.length + 1,
+        summary,
+        model,
+        confidence,
+        prompt,
+        status: "pending",
+        previousVersionId: activeProject.activeVersionId || null,
+        createdAt: new Date(),
+    };
+    activeProject.versions.push(version);
+    activeProject.activeVersionId = version.id;
     renderHistory();
+    return version;
 }
 
 /**
@@ -101,8 +191,8 @@ function addHistory(action, detail) {
  */
 function renderHistory() {
     const historyTab = get("#history-tab");
-    const history = activeProject?.history || [];
-    if(!history.length) {
+    const versions = activeProject?.versions || [];
+    if(!versions.length) {
         historyTab.innerHTML = `
             <div class="insights-empty">
                 <i class="fa-solid fa-clock-rotate-left"></i>
@@ -115,18 +205,21 @@ function renderHistory() {
 
     historyTab.innerHTML = `
         <div class="history-list">
-            ${history.map(entry => `
-                <article class="history-entry">
+            ${versions.slice().reverse().map(version => `
+                <button type="button" class="history-entry history-version ${version.status === "rejected" ? "status-rejected" : ""}" data-version-id="${escapeHtml(version.id)}" ${version.status === "rejected" ? "disabled" : ""}>
                     <span class="history-icon"><i class="fa-solid fa-clock-rotate-left"></i></span>
                     <div>
-                        <strong>${escapeHtml(entry.action)}</strong>
-                        <p>${escapeHtml(entry.detail)}</p>
-                        <time>${escapeHtml(entry.time.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }))}</time>
+                        <strong>Version ${version.number} · ${version.status === "rejected" ? "Disabled" : escapeHtml(version.status)}</strong>
+                        <p>${escapeHtml(version.prompt || "Initial document review")}</p>
+                        <time>${escapeHtml(version.createdAt.toLocaleString())}</time>
                     </div>
-                </article>
+                </button>
             `).join("")}
         </div>
     `;
+    historyTab.querySelectorAll(".history-version").forEach(button => {
+        button.addEventListener("click", () => viewVersion(button.dataset.versionId));
+    });
 }
 
 /**
@@ -174,7 +267,7 @@ function renderFileList(project) {
 
     fileList.querySelector(".project-heading-button").addEventListener("click",() => {
         fileList.querySelectorAll(".file-row").forEach(row => row.classList.remove("active"));
-        breadcrumbs.innerHTML = `<span>My documents</span><b>/</b><strong>${escapeHtml(project.name)}</strong>`;
+        setBreadcrumbs(project.name);
         renderProjectOverview(project);
     });
 
@@ -251,7 +344,7 @@ function selectFile(index) {
         row.classList.toggle("active", rowIndex === index);
     });
 
-    breadcrumbs.innerHTML = `<span>My documents</span><b>/</b><strong>${escapeHtml(activeProject.name)} / ${escapeHtml(file.name)}</strong>`;
+    setBreadcrumbs(activeProject.name, file.name);
 
     if(previewUrl) URL.revokeObjectURL(previewUrl);
     previewUrl = null;
@@ -266,7 +359,7 @@ function selectFile(index) {
                         <div><p class="eyebrow">Text document</p><h2>${escapeHtml(file.name)}</h2></div>
                         <span>${formatBytes(file.size)}</span>
                     </div>
-                    <pre>${escapeHtml(String(event.target.result || ""))}</pre>
+                    <pre class="document-text-content">${escapeHtml(String(event.target.result || ""))}</pre>
                 </article>
             `;
         };
@@ -306,18 +399,21 @@ function selectFile(index) {
  */
 function showSummary() {
     if(!activeProject?.summaryFile) return;
+    const version = activeProject.versions?.find(item => item.id === activeProject.activeVersionId);
     moreButton.disabled = false;
 
     fileList.querySelectorAll(".file-row").forEach(row => row.classList.remove("active"));
     fileList.querySelector(".summary-row")?.classList.add("active");
-    breadcrumbs.innerHTML = `<span>My documents</span><b>/</b><strong>${escapeHtml(activeProject.name)} / Summary.md</strong>`;
-    const renderedSummary = renderMarkdown(activeProject.summaryFile.summary);
+    setBreadcrumbs(activeProject.name, "Summary.md");
+    const { summary } = extractCitationReferences(activeProject.summaryFile.summary);
+    const renderedSummary = renderMarkdown(summary);
     documentViewer.innerHTML = `
         <article class="text-preview summary-preview">
             <div class="preview-heading">
                 <div><p class="eyebrow">Generated summary</p><h2>Summary.md</h2></div>
                 <span>${escapeHtml(activeProject.summaryFile.model)}</span>
             </div>
+            ${version ? renderVersionDecision(version) : ""}
             <div class="markdown-body summary-markdown">${renderedSummary}</div>
             <form class="summary-prompt" id="summary-prompt">
                 <label for="summary-prompt-input">Ask about this summary</label>
@@ -331,35 +427,113 @@ function showSummary() {
 
     const promptForm = get("#summary-prompt");
     promptForm.addEventListener("submit", submitSummaryPrompt);
+    documentViewer.querySelectorAll(".decision-button").forEach(button => {
+        button.addEventListener("click", () => decideVersion(version.id, button.dataset.decision));
+    });
     prepareSummaryHighlights();
 }
 
-/**
- * splits rendered text into click-sized sentences for highlight metadata.
- *
- * @param {string} text Text content from a summary element.
- * @returns {string[]} Sentence fragments.
- */
-function splitSentences(text) {
-    return String(text).match(/[^.!?\n]+[.!?]?|[^.!?\n]+$/g)?.map(value => value.trim()).filter(Boolean) || [];
+function renderVersionDecision(version) {
+    if(version.status !== "pending") {
+        return `<div class="version-decision-status"><span>Version ${version.number}</span><strong class="status-${version.status}">${escapeHtml(version.status)}</strong></div>`;
+    }
+
+    return `
+        <div class="version-decision">
+            <span>Review proposed changes · Version ${version.number}</span>
+            <div>
+                <button type="button" class="decision-button accept-change" data-decision="accepted"><i class="fa-solid fa-check"></i> Accept</button>
+                <button type="button" class="decision-button reject-change" data-decision="rejected"><i class="fa-solid fa-xmark"></i> Reject</button>
+            </div>
+        </div>
+    `;
+}
+
+function activateVersion(version) {
+    activeProject.activeVersionId = version.id;
+    activeProject.summaryFile = {
+        name: "Summary.md",
+        summary: version.summary,
+        model: version.model,
+        confidence: version.confidence,
+        sourceTexts: activeProject.summaryFile?.sourceTexts || [],
+        highlights: [],
+    };
+}
+
+function viewVersion(versionId) {
+    const version = activeProject?.versions?.find(item => item.id === versionId);
+    if(!version) return;
+    activateVersion(version);
+    moreButton.disabled = false;
+    setBreadcrumbs(activeProject.name, "Summary.md", `Version ${version.number}`);
+
+    documentViewer.innerHTML = `
+        <section class="version-browser">
+            <aside class="version-browser-sidebar">
+                <p class="eyebrow">Version history</p>
+                <h2>Summary versions</h2>
+                <div class="version-list">
+                    ${activeProject.versions.slice().reverse().map(item => `
+                        <button type="button" class="version-nav-button ${item.id === version.id ? "active" : ""}" data-version-id="${escapeHtml(item.id)}" ${item.status === "rejected" ? "disabled" : ""}>
+                            <span>Version ${item.number}</span>
+                            <small>${escapeHtml(item.status)} · ${escapeHtml(item.createdAt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }))}</small>
+                        </button>
+                    `).join("")}
+                </div>
+            </aside>
+            <article class="version-detail">
+                <div class="preview-heading">
+                    <div><p class="eyebrow">Summary version ${version.number}</p><h2>Summary.md</h2></div>
+                    <span class="version-status status-${version.status}">${escapeHtml(version.status)}</span>
+                </div>
+                <div class="version-metadata">
+                    <span><strong>Model</strong>${escapeHtml(version.model)}</span>
+                    <span><strong>Confidence</strong>${version.confidence}%</span>
+                    <span><strong>Created</strong>${escapeHtml(version.createdAt.toLocaleString())}</span>
+                </div>
+                <div class="version-prompt"><strong>${version.prompt ? "Refinement prompt" : "Initial review"}</strong><p>${escapeHtml(version.prompt || "Generated from the uploaded documents.")}</p></div>
+                ${renderVersionDecision(version)}
+                <div class="markdown-body summary-markdown">${renderMarkdown(version.summary)}</div>
+            </article>
+        </section>
+    `;
+
+    documentViewer.querySelectorAll(".version-nav-button").forEach(button => {
+        button.addEventListener("click", () => viewVersion(button.dataset.versionId));
+    });
+    documentViewer.querySelectorAll(".decision-button").forEach(button => {
+        button.addEventListener("click", () => decideVersion(version.id, button.dataset.decision));
+    });
+}
+
+function decideVersion(versionId, decision) {
+    const version = activeProject?.versions?.find(item => item.id === versionId);
+    if(!version || version.status !== "pending" || !["accepted", "rejected"].includes(decision)) return;
+
+    version.status = decision;
+    if(decision === "accepted") {
+        activateVersion(version);
+        showSummary();
+    } else {
+        const fallback = activeProject.versions.find(item => item.id === version.previousVersionId && item.status === "accepted")
+            || activeProject.versions.slice().reverse().find(item => item.status === "accepted");
+        if(fallback) {
+            activateVersion(fallback);
+            showSummary();
+        } else {
+            viewVersion(version.id);
+        }
+    }
+    renderHistory();
 }
 
 /**
- * collects useful words for a lightweight source overlap check.
+ * matches a model passage to supporting source text
  *
- * @param {string} text text to index.
- * @returns {Set<string>} lowercase words with at least four characters.
- */
-function keywords(text) {
-    return new Set(String(text).toLowerCase().match(/[a-z0-9]{4,}/g) || []);
-}
-
-/**
- * matches one summary sentence to the strongest supporting source passage.
- *
- * @param {string} sentence summary sentence.
- * @param {number} index highlight index.
- * @returns {object} highlight metadata used by the review tab.
+ * @param {string} sentence summary passage
+ * @param {number} index highlight index
+ * @returns {object} highlight metadata used by the review tab
  */
 function buildHighlight(sentence, index) {
     const summaryWords = keywords(sentence);
@@ -369,94 +543,285 @@ function buildHighlight(sentence, index) {
         const sourceWords = keywords(source.text);
         const overlap = [...summaryWords].filter(word => sourceWords.has(word)).length;
         const score = summaryWords.size ? overlap / summaryWords.size : 0;
-        const snippet = sentence.slice(0, 180);
-        const position = source.text.toLowerCase().indexOf(snippet.toLowerCase());
-        const candidate = { source, score, position: position >= 0 ? position : findLoosePosition(source.text, sentence) };
-        if(!best || candidate.score > best.score || (candidate.score === best.score && candidate.position >= 0 && best.position < 0)) {
+        const location = findLooseMatch(source.text, sentence);
+        const candidate = { source, score, overlap, location };
+        if(!best || candidate.score > best.score || (candidate.score === best.score && candidate.location && !best.location)) {
             best = candidate;
         }
     }
 
-    if(!best) {
-        return {
-            id: `highlight-${index}`,
-            text: sentence,
-            confidence: 50,
-            citations: [],
-            model: activeProject.summaryFile.model,
-        };
-    }
-
-    const confidence = Math.max(52, Math.min(96, Math.round(52 + best.score * 44)));
+    const minimumOverlap = summaryWords.size <= 3 ? 2 : 3;
+    const hasEvidence = best && best.score >= 0.35 && best.overlap >= minimumOverlap && best.location;
     return {
         id: `highlight-${index}`,
         text: sentence,
-        confidence,
-        citations: [{
+        confidence: hasEvidence ? Math.max(52, Math.min(96, Math.round(52 + best.score * 44))) : 0,
+        citations: hasEvidence ? [{
             filename: best.source.filename,
             text: best.source.text,
-            position: best.position,
-            match: sentence,
-        }],
+            position: best.location.position,
+            end: best.location.position + best.location.match.length,
+            match: best.location.match,
+        }] : [],
         model: activeProject.summaryFile.model,
     };
 }
 
-/**
- * Finds a fallback source position when the full sentence cannot be matched.
- *
- * @param {string} sourceText Original extracted document text.
- * @param {string} sentence Summary sentence.
- * @returns {number} Character offset, or zero when no word matches.
+/** 
+ * links a summary claim to its source. 
  */
-function findLoosePosition(sourceText, sentence) {
-    const words = [...keywords(sentence)].slice(0, 6);
-    for(const word of words) {
-        const position = sourceText.toLowerCase().indexOf(word);
-        if(position >= 0) return position;
-    }
-    return 0;
+function buildCitationHighlight(sentence, index, citationNumbers, references) {
+    const fallback = buildHighlight(sentence, index);
+    const citations = [];
+    let confidence = 0;
+
+    citationNumbers.forEach(citation => {
+        const number = citation.number;
+        const reference = references.get(number) || "";
+        const sourceTexts = activeProject.summaryFile.sourceTexts || [];
+        const numberedSource = sourceTexts.find(source => String(source.id) === number);
+        const namedSource = numberedSource || sourceTexts.find(source => (
+            reference.toLowerCase().includes(source.filename.toLowerCase())
+        ));
+
+        if(namedSource) {
+            const location = findSourcePassage(namedSource.text, citation.quote, sentence);
+            if(!location) return;
+            const phraseWords = keywords(sentence);
+            const sourceWords = keywords(location.match);
+            const overlap = [...phraseWords].filter(word => sourceWords.has(word)).length;
+            const score = phraseWords.size ? overlap / phraseWords.size : 0;
+            citations.push({
+                filename: namedSource.filename,
+                text: namedSource.text,
+                position: location.position,
+                end: location.position + location.match.length,
+                match: location.match,
+            });
+            confidence = Math.max(confidence, Math.max(52, Math.min(96, Math.round(52 + score * 44))));
+            return;
+        }
+
+        if(!reference) return;
+
+        const referenceWords = keywords(citation.quote || reference);
+        let best = null;
+        for(const source of sourceTexts) {
+            const sourceWords = new Set([
+                ...keywords(source.text),
+                ...keywords(source.filename),
+            ]);
+            const matches = [...referenceWords].filter(word => sourceWords.has(word));
+            const score = referenceWords.size ? matches.length / referenceWords.size : 0;
+            const location = findSourcePassage(source.text, citation.quote, sentence);
+            if(!location) continue;
+            const candidate = { source, score, location };
+            if(!best || candidate.score > best.score) best = candidate;
+        }
+
+        if(best && best.score >= 0.25 && best.location) {
+            citations.push({
+                filename: best.source.filename,
+                text: best.source.text,
+                position: best.location.position,
+                end: best.location.position + best.location.match.length,
+                match: best.location.match,
+            });
+            confidence = Math.max(confidence, Math.max(52, Math.min(96, Math.round(52 + best.score * 44))));
+        }
+    });
+
+    return {
+        ...fallback,
+        confidence: citations.length ? confidence : citationNumbers.length ? 0 : fallback.confidence,
+        citations: citations.length ? citations : citationNumbers.length ? [] : fallback.citations,
+    };
 }
 
-/**
- * Wraps summary paragraphs and list items as clickable highlight elements.
- * This is intentionally rerun after every summary or follow-up replacement.
+/** 
+ * turns numbered citations into clickable highlights
  */
+function highlightInlineCitations(container, references) {
+    const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT, {
+        acceptNode(node) {
+            return node.parentElement?.closest("code, pre, a")
+                ? NodeFilter.FILTER_REJECT
+                : NodeFilter.FILTER_ACCEPT;
+        },
+    });
+    const textNodes = [];
+    while(walker.nextNode()) textNodes.push(walker.currentNode);
+
+    textNodes.forEach(node => {
+        const matches = [...node.textContent.matchAll(/\[(\d+)(?:\s*:\s*([^\]]+))?\](?:\s*\[(\d+)(?:\s*:\s*([^\]]+))?\])*/g)];
+        for(let matchIndex = matches.length - 1; matchIndex >= 0; matchIndex -= 1) {
+            const match = matches[matchIndex];
+        const citationNumbers = [...match[0].matchAll(/\[(\d+)(?:\s*:\s*([^\]]+))?\]/g)]
+            .map(citation => ({
+                number: citation[1],
+                quote: (citation[2] || "")
+                    .trim()
+                    .replace(/^(?:"|“|‘)([\s\S]*)(?:"|”|’)$/, "$1")
+                    .trim(),
+            }));
+            const text = node.textContent;
+            const citationStart = match.index;
+            const prefix = text.slice(0, citationStart);
+            const boundary = Math.max(
+                prefix.lastIndexOf("."),
+                prefix.lastIndexOf("?"),
+                prefix.lastIndexOf("!"),
+                prefix.lastIndexOf(";"),
+                prefix.lastIndexOf(":"),
+            ) + 1;
+            let phraseStart = boundary + (prefix.slice(boundary).match(/^\s*/)?.[0].length || 0);
+            let phraseEnd = citationStart;
+            while(phraseEnd > phraseStart && /\s/.test(text[phraseEnd - 1])) phraseEnd -= 1;
+
+            if(phraseStart >= phraseEnd && /[.!?]$/.test(prefix.trimEnd())) {
+                phraseEnd = prefix.trimEnd().length - 1;
+                const previousText = prefix.slice(0, phraseEnd);
+                const previousBoundary = Math.max(
+                    previousText.lastIndexOf("."),
+                    previousText.lastIndexOf("?"),
+                    previousText.lastIndexOf("!"),
+                    previousText.lastIndexOf(";"),
+                    previousText.lastIndexOf(":"),
+                ) + 1;
+                phraseStart = previousBoundary
+                    + (previousText.slice(previousBoundary).match(/^\s*/)?.[0].length || 0);
+            }
+
+            if(phraseStart >= phraseEnd) {
+                let previousSibling = node.previousSibling;
+                while(previousSibling?.nodeType === Node.TEXT_NODE && !previousSibling.textContent.trim()) {
+                    previousSibling = previousSibling.previousSibling;
+                }
+                if(previousSibling?.nodeType === Node.ELEMENT_NODE && previousSibling.matches(".summary-highlight")) {
+                    const existing = activeProject.summaryFile.highlights.find(
+                        item => item.id === previousSibling.dataset.highlightId,
+                    );
+                    if(existing) {
+                        const updated = buildCitationHighlight(
+                            existing.text,
+                            activeProject.summaryFile.highlights.indexOf(existing),
+                            citationNumbers,
+                            references,
+                        );
+                        if(updated.citations.length) {
+                            existing.citations = updated.citations;
+                            existing.confidence = updated.confidence;
+                        }
+                        previousSibling.title = existing.citations.length
+                            ? `${existing.citations.length} supporting source citation(s)`
+                            : "No supporting source match found";
+                    }
+                }
+                node.deleteData(citationStart, match[0].length);
+                continue;
+            }
+
+            const phrase = prefix.slice(phraseStart, phraseEnd).trimEnd();
+            if(!phrase) {
+                node.deleteData(citationStart, match[0].length);
+                continue;
+            }
+
+            const highlight = buildCitationHighlight(
+                phrase,
+                activeProject.summaryFile.highlights.length,
+                citationNumbers,
+                references,
+            );
+            activeProject.summaryFile.highlights.push(highlight);
+
+            const mark = document.createElement("mark");
+            mark.className = "summary-highlight";
+            mark.dataset.highlightId = highlight.id;
+            mark.title = highlight.citations.length
+                ? `${highlight.citations.length} supporting source citation(s)`
+                : "No supporting source match found";
+
+            const range = document.createRange();
+            range.setStart(node, phraseStart);
+            range.setEnd(node, phraseEnd);
+            range.surroundContents(mark);
+
+            const after = mark.nextSibling;
+            if(after?.nodeType === Node.TEXT_NODE) {
+                const markerOffset = after.textContent.indexOf(match[0]);
+                if(markerOffset >= 0) after.deleteData(markerOffset, match[0].length);
+                if(!after.textContent) after.remove();
+            }
+        }
+    });
+}
+
+/** 
+ * finds a few more well supported sentences.
+ * @param {HTMLElement} container the container element.
+ */
+function highlightSupportedStatements(container) {
+    const blocks = container.querySelectorAll("p, li, blockquote, td");
+    let automaticHighlights = 0;
+    blocks.forEach(block => {
+        if(automaticHighlights >= 5) return;
+        if(block.querySelector(".summary-highlight") || block.childNodes.length !== 1) return;
+        const node = block.firstChild;
+        if(node.nodeType !== Node.TEXT_NODE) return;
+
+        const sentences = [...node.textContent.matchAll(/[^.!?]+(?:[.!?]+|$)/g)];
+        for(let index = sentences.length - 1; index >= 0; index -= 1) {
+            const sentence = sentences[index];
+            const leading = sentence[0].length - sentence[0].trimStart().length;
+            const text = sentence[0].trim();
+            if(text.length < 35) continue;
+
+            const start = sentence.index + leading;
+            const highlight = buildHighlight(text, activeProject.summaryFile.highlights.length);
+            if(!highlight.citations.length) continue;
+            activeProject.summaryFile.highlights.push(highlight);
+
+            const mark = document.createElement("mark");
+            mark.className = "summary-highlight";
+            mark.dataset.highlightId = highlight.id;
+            mark.title = `${highlight.citations.length} supporting source citation(s)`;
+            const range = document.createRange();
+            range.setStart(node, start);
+            range.setEnd(node, start + text.length);
+            range.surroundContents(mark);
+            automaticHighlights += 1;
+            if(automaticHighlights >= 5) break;
+        }
+    });
+}
+
+/** marks the useful parts of a summary. */
 function prepareSummaryHighlights() {
     const container = document.querySelector(".summary-markdown");
     if(!container || !activeProject?.summaryFile) return;
 
-    const sourceTexts = activeProject.summaryFile.sourceTexts || [];
-    if(!sourceTexts.length) return;
     activeProject.summaryFile.highlights = [];
+    const { references } = extractCitationReferences(activeProject.summaryFile.summary);
 
-    const candidates = container.querySelectorAll("p, li");
-    let highlightIndex = 0;
-    candidates.forEach(element => {
-        const sentences = splitSentences(element.textContent);
-        if(!sentences.length) return;
-
-        const fragments = element.innerHTML;
-        element.innerHTML = "";
-        sentences.forEach(sentence => {
-            if(element.childNodes.length) element.append(document.createTextNode(" "));
-            if(sentence.length < 20) {
-                element.append(document.createTextNode(sentence));
-                return;
-            }
-            const highlight = buildHighlight(sentence, highlightIndex++);
-            activeProject.summaryFile.highlights.push(highlight);
-            const mark = document.createElement("mark");
-            mark.className = "summary-highlight";
-            mark.dataset.highlightId = highlight.id;
-            mark.textContent = sentence;
-            mark.title = `${highlight.confidence}% confidence · ${highlight.citations.length} source citation`;
-            element.append(mark);
-        });
-
-        if(!element.childNodes.length) element.innerHTML = fragments;
+    container.querySelectorAll(
+        "p strong, p b, li strong, li b, blockquote strong, blockquote b, td strong, td b",
+    ).forEach((emphasis, index) => {
+        const highlight = buildHighlight(emphasis.textContent, index);
+        activeProject.summaryFile.highlights.push(highlight);
+        const mark = document.createElement("mark");
+        mark.className = "summary-highlight";
+        mark.dataset.highlightId = highlight.id;
+        mark.title = highlight.citations.length
+            ? `${highlight.citations.length} supporting source citation(s)`
+            : "Model-marked critical section · no supporting source match found";
+        emphasis.replaceWith(mark);
+        mark.append(emphasis);
     });
 
+    highlightInlineCitations(container, references);
+    // highlight supported statements the model left unbolded
+    highlightSupportedStatements(container);
     container.querySelectorAll(".summary-highlight").forEach(mark => {
         mark.addEventListener("click", () => showHighlightDetails(mark.dataset.highlightId));
     });
@@ -472,7 +837,7 @@ function showHighlightDetails(highlightId) {
         <div class="highlight-details">
             <div class="highlight-detail-heading">
                 <p class="eyebrow">Selected summary highlight</p>
-                <span class="highlight-confidence">${highlight.confidence}%<small>Confidence</small></span>
+                <span class="highlight-confidence">${highlight.confidence ? `${highlight.confidence}%` : "—"}<small>${highlight.confidence ? "Source match" : "No match"}</small></span>
             </div>
             <blockquote>${escapeHtml(highlight.text)}</blockquote>
             <div class="highlight-meta">
@@ -484,7 +849,7 @@ function showHighlightDetails(highlightId) {
                 ${highlight.citations.map((citation, index) => `
                     <button type="button" class="highlight-citation" data-citation-index="${index}">
                         <i class="fa-regular fa-file-lines"></i>
-                        <span><strong>${escapeHtml(citation.filename)}</strong><small>Source match · position ${citation.position + 1}</small></span>
+                        <span><strong>${escapeHtml(citation.filename)}</strong><small>Source match · range ${citation.position + 1} to ${citation.end ?? citation.position + citation.match.length}</small></span>
                         <i class="fa-solid fa-arrow-right"></i>
                     </button>
                 `).join("") || '<p class="no-citations">No source match was found.</p>'}
@@ -505,17 +870,17 @@ function showHighlightDetails(highlightId) {
 function showSourceCitation(citation) {
     if(previewUrl) URL.revokeObjectURL(previewUrl);
     previewUrl = null;
-    breadcrumbs.innerHTML = `<span>My documents</span><b>/</b><strong>${escapeHtml(activeProject.name)} / ${escapeHtml(citation.filename)}</strong>`;
+    setBreadcrumbs(activeProject.name, citation.filename);
 
     const before = citation.text.slice(Math.max(0, citation.position - 400), citation.position);
-    const matchLength = Math.max(citation.match.length, 1);
-    const matched = citation.text.slice(citation.position, citation.position + matchLength);
-    const after = citation.text.slice(citation.position + matchLength, citation.position + 400);
+    const matchEnd = citation.end ?? citation.position + citation.match.length;
+    const matched = citation.text.slice(citation.position, matchEnd);
+    const after = citation.text.slice(matchEnd, matchEnd + 400);
     documentViewer.innerHTML = `
         <article class="text-preview source-preview">
             <div class="preview-heading">
                 <div><p class="eyebrow">Cited source</p><h2>${escapeHtml(citation.filename)}</h2></div>
-                <span>Source position ${citation.position + 1}</span>
+                <span>Source range ${citation.position + 1} to ${matchEnd}</span>
             </div>
             <pre id="cited-source-content">${escapeHtml(before)}<mark id="cited-source-match">${escapeHtml(matched || citation.match)}</mark>${escapeHtml(after)}</pre>
         </article>
@@ -543,33 +908,50 @@ async function submitSummaryPrompt(event) {
 
     const submitButton = form.querySelector("button[type='submit']");
     submitButton.disabled = true;
-    submitButton.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i><span>Send</span>';
+    submitButton.classList.remove("is-success");
+    submitButton.classList.add("is-loading");
+    submitButton.innerHTML = '<i class="fa-solid fa-arrow-up"></i><span>Sending...</span>';
+    showLoadingOverlay("Refining your summary...");
 
     const formData = new FormData();
     formData.append("prompt", prompt);
     formData.append("summary", activeProject.summaryFile.summary);
     formData.append("project_name", activeProject.name);
+    formData.append(
+        "source_catalog",
+        (activeProject.summaryFile.sourceTexts || [])
+            .map((source, index) => `## Source [${source.id || index + 1}]: ${source.filename}\n${source.text}`)
+            .join("\n"),
+    );
+    formData.append("user_context", getSavedContext());
 
     try {
         const response = await fetch("/api/reviews/followup", { method: "POST", body: formData });
         const data = await response.json();
         if(!response.ok) throw new Error(data.detail || "Follow-up request failed");
 
-        // A chain prompt replaces the complete summary. Follow-up cards are not
-        // a second document and must not be appended below the original summary.
-        activeProject.summaryFile.followUps ||= [];
-        activeProject.summaryFile.followUps.push({ prompt, response: data.response });
-        activeProject.summaryFile.summary = data.response.trim();
-        activeProject.summaryFile.highlights = [];
-        addHistory("Chain prompting", `Replaced Summary.md: ${prompt}`);
+        const version = addVersion(
+            data.response.trim(),
+            data.model,
+            activeProject.summaryFile.confidence,
+            prompt,
+        );
+        activateVersion(version);
+        hideLoadingOverlay();
+        submitButton.classList.remove("is-loading");
+        submitButton.classList.add("is-success");
+        submitButton.innerHTML = '<i class="fa-solid fa-check"></i><span>Sent</span>';
+        await new Promise(resolve => setTimeout(resolve, 550));
         showSummary();
     } catch(error) {
+        hideLoadingOverlay();
         reviewStatus.innerHTML = "<i></i> Prompt failed";
         const errorElement = document.createElement("p");
         errorElement.className = "prompt-error";
         errorElement.textContent = error.message;
         form.appendChild(errorElement);
         submitButton.disabled = false;
+        submitButton.classList.remove("is-loading", "is-success");
         submitButton.innerHTML = '<i class="fa-solid fa-arrow-up"></i><span>Send</span>';
     }
 }
@@ -583,6 +965,8 @@ function applySelection(files, sourceType) {
         reviewStatus.innerHTML = "<i></i> Unsupported files";
         return;
     }
+    const initialPromptInput = get("#initial-prompt");
+    const initialPrompt = initialPromptInput?.value.trim() || "";
 
     if(sourceType === "folder") {
         const relativePath = supported[0].webkitRelativePath || "";
@@ -594,7 +978,7 @@ function applySelection(files, sourceType) {
                 if(!existing.has(key)) activeProject.files.push(file);
             });
         } else {
-            activeProject = { name: folderName, type: "folder", files: supported };
+            activeProject = { name: folderName, type: "folder", files: supported, initialPrompt };
         }
     } else {
         if(activeProject && activeProject.type === "file") {
@@ -605,16 +989,18 @@ function applySelection(files, sourceType) {
             });
         } else {
             projectNumber += 1;
-            activeProject = { name: `Project${projectNumber}`, type: "file", files: supported };
+            activeProject = { name: `Project${projectNumber}`, type: "file", files: supported, initialPrompt };
         }
     }
+    if(initialPromptInput && activeProject) activeProject.initialPrompt = initialPrompt;
 
     renderFileList(activeProject);
     renderProjectOverview(activeProject);
     setReviewOverview(activeProject);
     runButton.disabled = false;
+    runWrapper.hidden = Boolean(activeProject.summaryFile);
     reviewStatus.innerHTML = "<i></i> Ready for review";
-    breadcrumbs.innerHTML = `<span>My documents</span><b>/</b><strong>${escapeHtml(activeProject.name)}</strong>`;
+    setBreadcrumbs(activeProject.name);
     moreButton.disabled = true;
 
     if(selected.length !== supported.length) {
@@ -744,12 +1130,16 @@ documentViewer.addEventListener("drop", event => {
 runButton.addEventListener("click",() => {
     if(!activeProject) return;
 
+    activeProject.initialPrompt = get("#initial-prompt")?.value.trim() || activeProject.initialPrompt || "";
     runButton.disabled = true;
-    runButton.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Reviewing...';
+    runButton.innerHTML = '<i class="fa-solid fa-rotate-right is-spinning"></i> Reviewing...';
     reviewStatus.innerHTML = "<i></i> Reviewing";
+    showLoadingOverlay("Reviewing your documents...");
 
     const formData = new FormData();
     formData.append("project_name", activeProject.name);
+    formData.append("initial_prompt", activeProject.initialPrompt || "");
+    formData.append("user_context", getSavedContext());
     activeProject.files.forEach(file => formData.append("files", file, file.name));
 
     fetch("/api/reviews", { method: "POST", body: formData })
@@ -764,13 +1154,19 @@ runButton.addEventListener("click",() => {
                 summary: data.summary,
                 model: data.model,
                 confidence: Number(data.confidence),
-                followUps: [],
-                sourceTexts: (data.source_texts || []).map(source => ({
+                sourceTexts: (data.source_texts || []).map((source, index) => ({
+                    id: String(source.id || index + 1),
                     filename: source.filename,
                     text: source.text,
                 })),
             };
-            addHistory("Review generated", `${data.filename} created with ${data.confidence}% confidence`);
+            const version = addVersion(
+                data.summary,
+                data.model,
+                Number(data.confidence),
+                activeProject.initialPrompt || "",
+            );
+            activateVersion(version);
             renderFileList(activeProject);
             showSummary();
             setReviewOverview(activeProject);
@@ -801,8 +1197,11 @@ runButton.addEventListener("click",() => {
             reviewStatus.innerHTML = "<i></i> Review complete";
             runButton.disabled = false;
             runButton.innerHTML = '<i class="fa-solid fa-rotate-right"></i> Run review';
+            runWrapper.hidden = true;
+            hideLoadingOverlay();
         })
         .catch(error => {
+            hideLoadingOverlay();
             reviewStatus.innerHTML = "<i></i> Review failed";
             reviewTab.innerHTML = `
                 <div class="insights-empty">
@@ -820,9 +1219,53 @@ moreButton.addEventListener("click", toggleExportMenu);
 exportMarkdownButton.addEventListener("click", exportSummaryMarkdown);
 exportPdfButton.addEventListener("click", exportSummaryPdf);
 
+settingsButton.addEventListener("click", openSettings);
+get("#settings-close").addEventListener("click", () => settingsDialog.close());
+get("#settings-cancel").addEventListener("click", () => settingsDialog.close());
+settingsDialog.addEventListener("close", restoreSettingsTheme);
+themeChoices.forEach(button => {
+    button.addEventListener("click", () => selectTheme(button.dataset.themeChoice));
+});
+settingsForm.addEventListener("submit", event => {
+    event.preventDefault();
+    saveContext(settingsContext.value.trim());
+    saveTheme(pendingTheme);
+    settingsDialog.close();
+});
+
+modelPicker.addEventListener("click", () => {
+    modelMenu.hidden = !modelMenu.hidden;
+    modelPicker.setAttribute("aria-expanded", String(!modelMenu.hidden));
+});
+
+modelMenu.querySelectorAll(".model-option:not(:disabled)").forEach(option => {
+    option.addEventListener("click", () => {
+        selectedModel.textContent = option.dataset.modelLabel;
+        modelMenu.querySelectorAll(".model-option").forEach(item => {
+            const selected = item === option;
+            item.classList.toggle("selected", selected);
+            item.setAttribute("aria-checked", String(selected));
+        });
+        modelMenu.hidden = true;
+        modelPicker.setAttribute("aria-expanded", "false");
+    });
+});
+
 document.addEventListener("click", event => {
     if(!exportMenu.hidden && !exportMenu.contains(event.target) && event.target !== moreButton) {
         exportMenu.hidden = true;
+    }
+    if(!modelMenu.hidden && !modelMenu.contains(event.target) && !modelPicker.contains(event.target)) {
+        modelMenu.hidden = true;
+        modelPicker.setAttribute("aria-expanded", "false");
+    }
+});
+
+document.addEventListener("keydown", event => {
+    if(event.key === "Escape" && !modelMenu.hidden) {
+        modelMenu.hidden = true;
+        modelPicker.setAttribute("aria-expanded", "false");
+        modelPicker.focus();
     }
 });
 

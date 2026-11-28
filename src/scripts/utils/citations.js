@@ -15,6 +15,58 @@ export function keywords(text) {
     return new Set(String(text).toLowerCase().match(/[a-z0-9]{4,}/g) || []);
 }
 
+function isDecimalPoint(text, index) {
+    return text[index] === "."
+        && /\d/.test(text[index - 1] || "")
+        && /\d/.test(text[index + 1] || "");
+}
+
+/**
+ * splits sentences without breaking decimal numbers
+ * @param {string} text text to split
+ * @returns {{text: string, index: number}[]} sentence text and its position
+ */
+export function splitSentences(text) {
+    const sentences = [];
+    let start = 0;
+
+    for(let index = 0; index < text.length; index += 1) {
+        const character = text[index];
+        if(character !== "\n" && !".!?".includes(character)) continue;
+        if(character === "." && isDecimalPoint(text, index)) continue;
+
+        let end = index + 1;
+        if(character !== "\n") {
+            while(end < text.length && /[.!?]/.test(text[end])) end += 1;
+        }
+
+        const sentenceEnd = character === "\n" ? index : end;
+        const sentenceText = text.slice(start, sentenceEnd);
+        if(sentenceText.trim()) sentences.push({ text: sentenceText, index: start });
+        start = character === "\n" ? index + 1 : end;
+        index = start - 1;
+    }
+
+    const remaining = text.slice(start);
+    if(remaining.trim()) sentences.push({ text: remaining, index: start });
+    return sentences;
+}
+
+/**
+ * finds the last sentence boundary without splitting decimal numbers
+ * @param {string} text text to check
+ * @returns {number} position of the boundary, or -1
+ */
+export function lastSentenceBoundary(text) {
+    let boundary = -1;
+    for(let index = 0; index < text.length; index += 1) {
+        if(!".!?;:".includes(text[index])) continue;
+        if(isDecimalPoint(text, index)) continue;
+        boundary = index;
+    }
+    return boundary;
+}
+
 /**
  * finds a close passage in the source
  * @param {string} sourceText the original text
@@ -24,6 +76,9 @@ export function keywords(text) {
  */
 export function findSourcePassage(sourceText, quote, claim) {
     const exact = quote.trim();
+    // skip bare labels instead of treating them as evidence
+    if(/^[A-Z][A-Z0-9]*(?:[-_][A-Z0-9]+)+$/.test(exact)) return null;
+
     if(exact) {
         const quotePattern = exact
             .split(/\s+/)
@@ -41,16 +96,15 @@ export function findSourcePassage(sourceText, quote, claim) {
     if(targetWords.size < 2) return null;
 
     let best = null;
-    const sentences = sourceText.matchAll(/[^.!?\n]+(?:[.!?]+|$)/g);
-    for(const sentence of sentences) {
-        const passage = sentence[0].trim();
+    for(const sentence of splitSentences(sourceText)) {
+        const passage = sentence.text.trim();
         const passageWords = new Set(
             [...keywords(passage)].filter(word => !stopWords.has(word)),
         );
         const overlap = [...targetWords].filter(word => passageWords.has(word)).length;
         const score = targetWords.size ? overlap / targetWords.size : 0;
         if(!best || score > best.score || (score === best.score && overlap > best.overlap)) {
-            const leading = sentence[0].length - sentence[0].trimStart().length;
+            const leading = sentence.text.length - sentence.text.trimStart().length;
             best = {
                 position: sentence.index + leading,
                 match: passage,

@@ -1,7 +1,7 @@
 import { get, q } from "./utils/elem.js";
 import { escapeHtml, formatBytes, extensionOf, fileIcon } from "./utils/format.js";
 import { downloadTextFile, printSummaryPdf } from "./utils/export.js";
-import { extractCitationReferences, findLooseMatch, findSourcePassage, keywords } from "./utils/citations.js";
+import { extractCitationReferences, findLooseMatch, findSourcePassage, keywords, lastSentenceBoundary, splitSentences } from "./utils/citations.js";
 import { applyTheme, getSavedContext, getSavedTheme, saveContext, saveTheme } from "./utils/settings.js";
 
 // elements
@@ -244,8 +244,7 @@ function exportSummaryMarkdown() {
  */
 function exportSummaryPdf() {
     if(!activeProject?.summaryFile) return;
-    const summaryHtml = document.querySelector(".summary-markdown")?.innerHTML
-        || renderMarkdown(activeProject.summaryFile.summary);
+    const summaryHtml = renderMarkdown(activeProject.summaryFile.summary);
     printSummaryPdf("Summary.md", summaryHtml);
     exportMenu.hidden = true;
 }
@@ -667,13 +666,7 @@ function highlightInlineCitations(container, references) {
             const text = node.textContent;
             const citationStart = match.index;
             const prefix = text.slice(0, citationStart);
-            const boundary = Math.max(
-                prefix.lastIndexOf("."),
-                prefix.lastIndexOf("?"),
-                prefix.lastIndexOf("!"),
-                prefix.lastIndexOf(";"),
-                prefix.lastIndexOf(":"),
-            ) + 1;
+            const boundary = lastSentenceBoundary(prefix) + 1;
             let phraseStart = boundary + (prefix.slice(boundary).match(/^\s*/)?.[0].length || 0);
             let phraseEnd = citationStart;
             while(phraseEnd > phraseStart && /\s/.test(text[phraseEnd - 1])) phraseEnd -= 1;
@@ -681,13 +674,7 @@ function highlightInlineCitations(container, references) {
             if(phraseStart >= phraseEnd && /[.!?]$/.test(prefix.trimEnd())) {
                 phraseEnd = prefix.trimEnd().length - 1;
                 const previousText = prefix.slice(0, phraseEnd);
-                const previousBoundary = Math.max(
-                    previousText.lastIndexOf("."),
-                    previousText.lastIndexOf("?"),
-                    previousText.lastIndexOf("!"),
-                    previousText.lastIndexOf(";"),
-                    previousText.lastIndexOf(":"),
-                ) + 1;
+                const previousBoundary = lastSentenceBoundary(previousText) + 1;
                 phraseStart = previousBoundary
                     + (previousText.slice(previousBoundary).match(/^\s*/)?.[0].length || 0);
             }
@@ -770,11 +757,11 @@ function highlightSupportedStatements(container) {
         const node = block.firstChild;
         if(node.nodeType !== Node.TEXT_NODE) return;
 
-        const sentences = [...node.textContent.matchAll(/[^.!?]+(?:[.!?]+|$)/g)];
+        const sentences = splitSentences(node.textContent);
         for(let index = sentences.length - 1; index >= 0; index -= 1) {
             const sentence = sentences[index];
-            const leading = sentence[0].length - sentence[0].trimStart().length;
-            const text = sentence[0].trim();
+            const leading = sentence.text.length - sentence.text.trimStart().length;
+            const text = sentence.text.trim();
             if(text.length < 35) continue;
 
             const start = sentence.index + leading;
@@ -837,7 +824,7 @@ function showHighlightDetails(highlightId) {
         <div class="highlight-details">
             <div class="highlight-detail-heading">
                 <p class="eyebrow">Selected summary highlight</p>
-                <span class="highlight-confidence">${highlight.confidence ? `${highlight.confidence}%` : "—"}<small>${highlight.confidence ? "Source match" : "No match"}</small></span>
+                <span class="highlight-confidence">${highlight.confidence ? `${highlight.confidence}%` : "—"}<small>${highlight.confidence ? "Text match" : "No match"}</small></span>
             </div>
             <blockquote>${escapeHtml(highlight.text)}</blockquote>
             <div class="highlight-meta">

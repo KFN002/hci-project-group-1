@@ -22,24 +22,7 @@
 
         <!-- model selection and setting buttons -->
         <nav class="top-actions" aria-label="Application actions">
-            <div class="model-picker-wrap">
-                <button class="model-picker" id="model-picker" type="button" aria-label="Model Selection" aria-haspopup="menu" aria-expanded="false" aria-controls="model-menu">
-                    Model <strong id="what-model">Ollama 3.2</strong><i class="fa-solid fa-angle-down" aria-hidden="true"></i>
-                </button>
-                <div class="model-menu" id="model-menu" role="menu" aria-label="Available models" hidden>
-                    <p class="model-menu-heading">Available models</p>
-                    <button class="model-option selected" type="button" role="menuitemradio" aria-checked="true" data-model="llama3.2" data-model-label="Ollama 3.2">
-                        <span><strong>Ollama 3.2</strong><small>Current model</small></span>
-                        <i class="fa-solid fa-check" aria-hidden="true"></i>
-                    </button>
-                    <button class="model-option" type="button" role="menuitemradio" aria-checked="false" disabled>
-                        <span><strong>Qwen 2.5</strong><small>Coming soon</small></span>
-                    </button>
-                    <button class="model-option" type="button" role="menuitemradio" aria-checked="false" disabled>
-                        <span><strong>Gemma 2</strong><small>Coming soon</small></span>
-                    </button>
-                </div>
-            </div>
+            <p class="model-picker">Model <strong id="what-model">Loading…</strong></p>
             <button class="icon-button" id="settings" type="button" aria-label="Settings" aria-haspopup="dialog" aria-controls="settings-dialog"><i class="fa-solid fa-gear"></i></button>
         </nav>
     </header>
@@ -61,6 +44,7 @@
             <div class="file-list-actions" id="file-list-actions" hidden>
                 <button class="add-files-button" id="add-files-button" type="button"><i class="fa-solid fa-plus"></i> Add files</button>
                 <button class="add-files-button" id="add-folder-button" type="button"><i class="fa-solid fa-folder-plus"></i> Add folder</button>
+                <button class="add-files-button" id="new-project-button" type="button"><i class="fa-solid fa-folder-open"></i> New project</button>
             </div>
         </aside>
 
@@ -72,7 +56,7 @@
                 </div>
 
                 <div class="toolbar-actions">
-                    <button class="toolbar-button" id="more" type="button" disabled><i class="fa-solid fa-ellipsis"></i></button>
+                    <button class="toolbar-button" id="more" type="button" aria-label="Export accepted summary" aria-expanded="false" aria-controls="export-menu" disabled><i class="fa-solid fa-ellipsis" aria-hidden="true"></i></button>
                     <div class="export-menu" id="export-menu" hidden>
                         <button type="button" id="export-markdown"><i class="fa-solid fa-file-lines"></i>Export Markdown (.md)</button>
                         <button type="button" id="export-pdf"><i class="fa-solid fa-file-pdf"></i>Export PDF</button>
@@ -86,14 +70,14 @@
                     <h2>Start your document review</h2>
                     <p>Upload a PDF or document to view it here and generate AI-powered insights.</p>
                     <div class="upload-actions">
-                        <label class="primary-upload" for="document-upload">Choose documents</label>
-                        <label class="secondary-upload" for="folder-upload">Choose folder</label>
+                        <button class="primary-upload" type="button" data-upload-source="file">Choose documents</button>
+                        <button class="secondary-upload" type="button" data-upload-source="folder">Choose folder</button>
                     </div>
-                    <input type="file" id="document-upload" accept=".pdf,.doc,.docx,.txt" multiple hidden>
-                    <input type="file" id="folder-upload" accept=".pdf,.doc,.docx,.txt" webkitdirectory directory multiple hidden>
-                    <span class="upload-hint">PDF, DOC, DOCX, or TXT · 25 MB maximum</span>
+                    <span class="upload-hint" data-upload-hint>PDF, DOC, DOCX, or TXT</span>
                 </div>
             </div>
+            <input type="file" id="document-upload" accept=".pdf,.doc,.docx,.txt" multiple hidden>
+            <input type="file" id="folder-upload" accept=".pdf,.doc,.docx,.txt" webkitdirectory directory multiple hidden>
         </section>
 
         <!-- insights panel -->
@@ -106,25 +90,25 @@
                     <h2>Insights</h2>
                 </div>
 
-                <span class="review-status"><i></i> Awaiting document</span>
+                <span class="review-status" role="status">Awaiting document</span>
             </div>
 
             <!-- all tabs possible -->
-            <div class="tabs" role="tablist">
-                <button class="tab active" type="button" role="tab" data-tab="review">Review</button>
-                <button class="tab" type="button" role="tab" data-tab="history">History</button>
+            <div class="tabs" role="tablist" aria-label="Review insights">
+                <button class="tab active" type="button" role="tab" id="review-tab-button" data-tab="review" aria-selected="true" aria-controls="review-tab">Review</button>
+                <button class="tab" type="button" role="tab" id="history-tab-button" data-tab="history" aria-selected="false" aria-controls="history-tab" tabindex="-1">History</button>
             </div>
 
             <!-- by default, the review tab is active -->
-            <div class="tab-content" id="review-tab">
+            <div class="tab-content" id="review-tab" role="tabpanel" aria-labelledby="review-tab-button" tabindex="0">
                 <div class="insights-empty">
                     <i class="fa-regular fa-lightbulb"></i>
                     <strong>Your review will appear here</strong>
-                    <p>Upload a document to see its summary, confidence score, and supporting evidence.</p>
+                    <p>Upload documents to see a summary, source coverage, and cited passages.</p>
                 </div>
             </div>
 
-            <div class="tab-content hidden" id="history-tab">
+            <div class="tab-content" id="history-tab" role="tabpanel" aria-labelledby="history-tab-button" tabindex="0" hidden>
                 <div class="insights-empty">
                     <i class="fa-solid fa-clock-rotate-left"></i>
                     <strong>No changes yet</strong>

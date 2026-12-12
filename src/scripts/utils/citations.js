@@ -12,7 +12,7 @@ const stopWords = new Set([
  * @returns {Set<string>} useful words
  */
 export function keywords(text) {
-    return new Set(String(text).toLowerCase().match(/[a-z0-9]{4,}/g) || []);
+    return new Set(String(text).toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) || []);
 }
 
 function isDecimalPoint(text, index) {
@@ -53,45 +53,25 @@ export function splitSentences(text) {
 }
 
 /**
- * finds the last sentence boundary without splitting decimal numbers
- * @param {string} text text to check
- * @returns {number} position of the boundary, or -1
- */
-export function lastSentenceBoundary(text) {
-    let boundary = -1;
-    for(let index = 0; index < text.length; index += 1) {
-        if(!".!?;:".includes(text[index])) continue;
-        if(isDecimalPoint(text, index)) continue;
-        boundary = index;
-    }
-    return boundary;
-}
-
-/**
- * finds a close passage in the source
+ * Finds a verbatim passage, allowing differences in whitespace.
  * @param {string} sourceText the original text
  * @param {string} quote the quoted passage
- * @param {string} claim the summary claim
  * @returns {{position: number, match: string} | null} the passage location
  */
-export function findSourcePassage(sourceText, quote, claim) {
+export function findSourcePassage(sourceText, quote) {
     const exact = quote.trim();
-    // skip bare labels instead of treating them as evidence
-    if(/^[A-Z][A-Z0-9]*(?:[-_][A-Z0-9]+)+$/.test(exact)) return null;
+    if (!exact || /^[A-Z][A-Z0-9]*(?:[-_][A-Z0-9]+)+$/.test(exact)) return null;
+    const quotePattern = exact
+        .split(/\s+/)
+        .map(word => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+        .join("\\s+");
+    const sourceMatch = sourceText.match(new RegExp(`(?<![\\p{L}\\p{N}_])${quotePattern}(?![\\p{L}\\p{N}_])`, "u"));
+    return sourceMatch ? { position: sourceMatch.index, match: sourceMatch[0] } : null;
+}
 
-    if(exact) {
-        const quotePattern = exact
-            .split(/\s+/)
-            .map(word => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
-            .join("\\s+");
-        const sourceMatch = sourceText.match(new RegExp(quotePattern, "i"));
-        if(sourceMatch) {
-            return { position: sourceMatch.index, match: sourceMatch[0] };
-        }
-    }
-
+export function findSuggestedPassage(sourceText, hint) {
     const targetWords = new Set(
-        [...keywords(exact || claim)].filter(word => !stopWords.has(word)),
+        [...keywords(hint)].filter(word => !stopWords.has(word)),
     );
     if(targetWords.size < 2) return null;
 
@@ -115,24 +95,8 @@ export function findSourcePassage(sourceText, quote, claim) {
     }
 
     return best && best.overlap >= 2 && best.score >= 0.3
-        ? { position: best.position, match: best.match }
+        ? { position: best.position, match: best.match, score: best.score }
         : null;
-}
-
-/**
- * finds a useful word in the source
- * @param {string} sourceText the original text
- * @param {string} sentence the summary sentence
- * @returns {{position: number, match: string} | null} the word location
- */
-export function findLooseMatch(sourceText, sentence) {
-    const words = [...keywords(sentence)].sort((left, right) => right.length - left.length);
-    const normalizedText = sourceText.toLowerCase();
-    for(const word of words) {
-        const position = normalizedText.indexOf(word);
-        if(position >= 0) return { position, match: word };
-    }
-    return null;
 }
 
 /**

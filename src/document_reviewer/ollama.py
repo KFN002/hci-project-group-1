@@ -1,6 +1,6 @@
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from http.client import HTTPException as HTTPClientError
 from urllib import request
 from urllib.error import HTTPError, URLError
@@ -9,6 +9,7 @@ from fastapi import HTTPException
 
 
 MAX_RESPONSE_BYTES = 1024 * 1024
+BUILTIN_MODELS = ("llama3.2", "qwen2.5", "gemma2")
 
 
 def positive_int(name: str, default: int) -> int:
@@ -30,11 +31,27 @@ class Ollama:
     def from_environment(cls) -> "Ollama":
         return cls(
             url=os.getenv("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/"),
-            model=os.getenv("OLLAMA_MODEL", "llama3.2"),
+            model=os.getenv("OLLAMA_MODEL", BUILTIN_MODELS[0]),
             context_window=positive_int("OLLAMA_CONTEXT_WINDOW", 8192),
             output_tokens=positive_int("OLLAMA_MAX_OUTPUT_TOKENS", 1536),
             timeout=positive_int("OLLAMA_TIMEOUT", 180),
         )
+
+    def supported_models(self) -> tuple[str, ...]:
+        models = {}
+        for choice in (self.model, *BUILTIN_MODELS):
+            models.setdefault(model_name(choice), choice)
+        return tuple(models.values())
+
+    def for_review(self, selected: str | None) -> "Ollama":
+        if not selected:
+            return self
+        supported = self.supported_models()
+        requested = model_name(selected)
+        for choice in supported:
+            if model_name(choice) == requested:
+                return replace(self, model=choice)
+        raise HTTPException(400, f"Choose a supported model: {', '.join(supported)}.")
 
     def generate(self, prompt: str) -> tuple[str, bool]:
         result = self._request("/api/generate", timeout=self.timeout, payload={
@@ -53,14 +70,24 @@ class Ollama:
         return summary.strip(), result.get("done_reason") == "length"
 
     def model_ready(self) -> bool:
+        return model_name(self.model) in self._installed_model_names()
+
+    def available_models(self) -> list[str]:
+        installed = self._installed_model_names()
+        return [choice for choice in self.supported_models() if model_name(choice) in installed]
+
+    def _installed_model_names(self) -> set[str]:
         result = self._request("/api/tags", timeout=min(3, self.timeout))
         models = result.get("models")
         if not isinstance(models, list):
             raise HTTPException(502, "Ollama returned an invalid model list.")
-        return any(
-            model_name(tag.get("name") or tag.get("model")) == model_name(self.model)
-            for tag in models if isinstance(tag, dict)
-        )
+        installed: set[str] = set()
+        for tag in models:
+            if isinstance(tag, dict):
+                name = model_name(tag.get("name")) or model_name(tag.get("model"))
+                if name is not None:
+                    installed.add(name)
+        return installed
 
     def _request(
         self, path: str, *, timeout: int, payload: dict[str, object] | None = None,
@@ -76,7 +103,7 @@ class Ollama:
         except HTTPError as exc:
             exc.close()
             if exc.code == 404 and path == "/api/generate":
-                raise HTTPException(503, f"Install the configured Ollama model '{self.model}' and retry.") from exc
+                raise HTTPException(503, f"Install the Ollama model '{self.model}' and retry.") from exc
             raise HTTPException(502, "Ollama could not complete the request.") from exc
         except (OSError, ValueError, HTTPClientError) as exc:
             reason = exc.reason if isinstance(exc, URLError) else exc

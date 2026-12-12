@@ -12,6 +12,9 @@ const tabs = q(".tab", document, true);
 const tab_content = q(".tab-content", document, true);
 const documentUpload = get("#document-upload");
 const folderUpload = get("#folder-upload");
+const newProjectUpload = get("#new-project-upload");
+const newProjectFolderUpload = get("#new-project-folder-upload");
+const workspaceProjects = get("#workspace-projects");
 const fileList = get("#file-list");
 const documentViewer = q(".document-viewer");
 const reviewTab = get("#review-tab");
@@ -20,7 +23,10 @@ const runWrapper = q(".run-wrapper");
 const reviewStatus = q(".review-status");
 const breadcrumbs = q(".breadcrumbs");
 const documentPanel = q(".document-panel");
+const modelPicker = get("#model-picker");
+const modelMenu = get("#model-menu");
 const selectedModel = get("#what-model");
+const modelWarning = get("#model-warning");
 const settingsButton = get("#settings");
 const settingsDialog = get("#settings-dialog");
 const settingsForm = get("#settings-form");
@@ -30,16 +36,18 @@ const acceptedExtensions = new Set(["pdf", "txt", "doc", "docx"]);
 let maxFileSize = 25 * 1024 * 1024;
 let maxUploadSize = Infinity;
 let maxFiles = Infinity;
-const uploadState = get("#upload-dropzone").cloneNode(true);
-const emptyReview = reviewTab.innerHTML;
-
-// global constants
-let projectNumber = 0;
+const projects = [];
+const reviewRequests = new WeakMap();
+const reviewErrors = new WeakMap();
 let activeProject = null;
 let previewUrl = null;
 let previewGeneration = 0;
-let reviewRequest = null;
 let workspaceGeneration = 0;
+let defaultModelId = "";
+let selectedModelId = "";
+let modelInventory = null;
+let modelError = "";
+let modelCheck = null;
 let pendingTheme = getSavedTheme();
 
 applyTheme(pendingTheme);
@@ -49,6 +57,11 @@ const fileListActions = get("#file-list-actions");
 const addFilesButton = get("#add-files-button");
 const addFolderButton = get("#add-folder-button");
 const newProjectButton = get("#new-project-button");
+const newProjectDialog = get("#new-project-dialog");
+const searchButton = get("#search-document-button");
+const searchDialog = get("#search-document-dialog");
+const searchInput = get("#search-document-input");
+const searchResults = get("#search-document-results");
 const moreButton = get("#more");
 const exportMenu = get("#export-menu");
 const exportMarkdownButton = get("#export-markdown");
@@ -232,6 +245,105 @@ function exportSummaryPdf() {
     printSummaryPdf("Summary.md", renderMarkdown(version.summary));
     setExportMenu(false);
 }
+
+function renderWorkspaceProjects() {
+    workspaceProjects.hidden = projects.length < 2;
+    workspaceProjects.replaceChildren(...projects.map(project => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "workspace-project-button";
+        button.setAttribute("aria-pressed", String(project === activeProject));
+        button.textContent = project.name;
+        button.addEventListener("click", () => {
+            selectProject(project);
+            workspaceProjects.querySelector('[aria-pressed="true"]').focus();
+        });
+        return button;
+    }));
+}
+
+function saveInitialPrompt() {
+    const input = get("#initial-prompt");
+    if (input && activeProject) activeProject.initialPrompt = input.value.trim();
+}
+
+function selectProject(project) {
+    if (project === activeProject) return;
+    saveInitialPrompt();
+    activeProject = project;
+    workspaceGeneration += 1;
+    setExportMenu(false);
+    renderWorkspaceProjects();
+    renderActiveProject();
+}
+
+function renderActiveProject() {
+    renderFileList(activeProject);
+    renderHistory();
+    if (currentVersion(activeProject)) {
+        showSummary();
+    } else {
+        renderProjectOverview(activeProject);
+        setReviewOverview(activeProject);
+        setBreadcrumbs(activeProject.name);
+    }
+    selectTab("review");
+    syncReviewControls();
+    syncReviewOverlay();
+    const error = reviewErrors.get(activeProject);
+    const request = reviewRequests.get(activeProject);
+    if (error) {
+        showReviewError(error);
+    } else {
+        reviewStatus.textContent = request?.status
+            || (pendingVersion(activeProject) ? "Review ready for a decision"
+                : acceptedVersion(activeProject) ? "Version accepted" : "Ready for review");
+    }
+}
+
+function renderDocumentSearch(query = "") {
+    const term = query.trim().toLocaleLowerCase();
+    const matches = projects.flatMap(project => {
+        const entries = project.files.map(({ file, path }, index) => ({ project, file, path, index }));
+        if (currentVersion(project)) {
+            entries.push({ project, file: { name: "Summary.md" }, path: "Summary.md", index: -1 });
+        }
+        return entries;
+    }).filter(({ project, path }) => path.toLocaleLowerCase().includes(term)
+        || project.name.toLocaleLowerCase().includes(term));
+
+    searchResults.innerHTML = matches.map(({ project, file, path, index }) => `
+        <button type="button" class="search-document-result" data-project-id="${project.id}" data-file-index="${index}">
+            <i class="fa-regular ${fileIcon(file)}" aria-hidden="true"></i>
+            <span><strong>${escapeHtml(file.name)}</strong><small>${escapeHtml(project.name)} · ${escapeHtml(path)}</small></span>
+            <i class="fa-solid fa-arrow-right" aria-hidden="true"></i>
+        </button>
+    `).join("") || '<p class="search-no-results" role="status">No documents found.</p>';
+}
+
+searchButton.addEventListener("click", () => {
+    searchInput.value = "";
+    renderDocumentSearch();
+    searchDialog.showModal();
+    searchInput.focus();
+});
+searchInput.addEventListener("input", () => renderDocumentSearch(searchInput.value));
+get("#search-document-close").addEventListener("click", () => searchDialog.close());
+searchDialog.addEventListener("click", event => {
+    if (event.target === searchDialog) searchDialog.close();
+});
+searchResults.addEventListener("click", event => {
+    const button = event.target.closest(".search-document-result");
+    if (!button) return;
+    const project = projects.find(item => item.id === button.dataset.projectId);
+    if (!project) return;
+    const index = Number(button.dataset.fileIndex);
+    searchDialog.close();
+    selectProject(project);
+    if (index === -1) showSummary();
+    else selectFile(index);
+    documentViewer.focus();
+});
 
 /**
  * renders the file list in the left panel for the active project.
@@ -430,6 +542,7 @@ function renderVersion(version, viewingHistory) {
     }
     prepareSummaryHighlights(version);
     renderCoverage(version);
+    syncReviewControls();
 }
 
 function renderVersionDecision(version) {
@@ -449,7 +562,8 @@ function renderVersionDecision(version) {
 
 function makeVersionDecision(version, decision) {
     if (!decideVersion(activeProject, version, decision)) return;
-    cancelReviewRequest();
+    cancelReviewRequest(activeProject);
+    reviewErrors.delete(activeProject);
     renderFileList(activeProject);
     renderHistory();
     syncReviewControls();
@@ -640,40 +754,60 @@ function selectTab(name) {
 }
 
 function syncReviewControls() {
+    const request = reviewRequests.get(activeProject);
+    const available = isSelectedModelReady();
     runWrapper.hidden = Boolean(currentVersion(activeProject));
-    runButton.disabled = !activeProject || Boolean(reviewRequest);
-    runButton.textContent = reviewRequest && !runWrapper.hidden ? "Reviewing…" : "Run review";
+    runButton.disabled = !activeProject || Boolean(request) || !available;
+    runButton.textContent = request && !runWrapper.hidden ? "Reviewing…" : "Run review";
+    const submit = documentViewer.querySelector("#summary-prompt button[type='submit']");
+    if (submit) {
+        submit.disabled = Boolean(request) || !available;
+        submit.querySelector("span").textContent = request ? "Sending…" : "Send";
+    }
     syncExport();
 }
 
-function beginReviewRequest(message) {
+function syncReviewOverlay() {
+    const request = reviewRequests.get(activeProject);
+    if (request) showLoadingOverlay(request.message);
+    else hideLoadingOverlay();
+}
+
+function beginReviewRequest(project, message, status) {
     const request = {
-        project: activeProject,
-        corpusRevision: activeProject.corpusRevision,
+        project,
+        corpusRevision: project.corpusRevision,
         controller: new AbortController(),
+        message,
+        status,
     };
-    reviewRequest = request;
-    showLoadingOverlay(message);
+    reviewRequests.set(project, request);
+    reviewErrors.delete(project);
+    reviewStatus.textContent = status;
+    syncReviewOverlay();
     syncReviewControls();
     return request;
 }
 
 function requestIsCurrent(request) {
-    return request === reviewRequest && request.project === activeProject
-        && request.corpusRevision === activeProject.corpusRevision;
+    return reviewRequests.get(request.project) === request
+        && request.corpusRevision === request.project.corpusRevision;
 }
 
 function finishReviewRequest(request) {
-    if (request !== reviewRequest) return;
-    reviewRequest = null;
-    hideLoadingOverlay();
-    syncReviewControls();
+    if (reviewRequests.get(request.project) !== request) return;
+    reviewRequests.delete(request.project);
+    if (request.project === activeProject) {
+        syncReviewOverlay();
+        syncReviewControls();
+    }
 }
 
-function cancelReviewRequest() {
-    if (!reviewRequest) return;
-    reviewRequest.controller.abort();
-    finishReviewRequest(reviewRequest);
+function cancelReviewRequest(project) {
+    const request = reviewRequests.get(project);
+    if (!request) return;
+    request.controller.abort();
+    finishReviewRequest(request);
 }
 
 async function postReview(url, body, request) {
@@ -688,8 +822,9 @@ async function postReview(url, body, request) {
     return data;
 }
 
-function applyReviewResponse(result) {
-    recordVersion(activeProject, result);
+function applyReviewResponse(project, result) {
+    recordVersion(project, result);
+    if (project !== activeProject) return;
     renderFileList(activeProject);
     renderHistory();
     showSummary();
@@ -697,31 +832,46 @@ function applyReviewResponse(result) {
     reviewStatus.textContent = "Review ready for a decision";
 }
 
+function showReviewError(error) {
+    reviewStatus.textContent = error.status;
+    const formError = get("#summary-prompt")?.querySelector(".prompt-error");
+    const element = formError || document.createElement("p");
+    element.className = "prompt-error";
+    element.textContent = error.message;
+    element.hidden = false;
+    if (!formError) reviewTab.append(element);
+}
+
+function reportReviewError(project, status, message) {
+    const error = { status, message };
+    reviewErrors.set(project, error);
+    if (project === activeProject) {
+        showReviewError(error);
+        selectTab("review");
+    }
+}
+
 async function submitSummaryPrompt(event, version) {
     event.preventDefault();
     const form = event.currentTarget;
+    const project = activeProject;
     const prompt = form.elements.prompt.value.trim();
-    if (!prompt || currentVersion(activeProject) !== version || reviewRequest) return;
-
-    const submitButton = form.querySelector("button[type='submit']");
-    const errorElement = form.querySelector(".prompt-error");
-    errorElement.hidden = true;
-    submitButton.disabled = true;
-    submitButton.textContent = "Sending…";
+    if (!prompt || currentVersion(project) !== version || reviewRequests.has(project) || !isSelectedModelReady()) return;
+    form.querySelector(".prompt-error").hidden = true;
 
     const formData = new FormData();
     formData.append("prompt", prompt);
     formData.append("summary", version.summary);
-    formData.append("project_name", activeProject.name);
+    formData.append("project_name", project.name);
     formData.append("sources", JSON.stringify(version.sourceTexts));
     formData.append("user_context", getSavedContext());
+    if (selectedModelId) formData.append("model", selectedModelId);
 
-    const request = beginReviewRequest("Refining your summary…");
-    reviewStatus.textContent = "Refining summary";
+    const request = beginReviewRequest(project, "Refining your summary…", "Refining summary");
     try {
         const data = await postReview("/api/reviews/followup", formData, request);
         if (!requestIsCurrent(request)) return;
-        applyReviewResponse({
+        applyReviewResponse(project, {
             summary: data.response,
             model: data.model,
             prompt,
@@ -730,13 +880,9 @@ async function submitSummaryPrompt(event, version) {
         });
     } catch (error) {
         if (!requestIsCurrent(request)) return;
-        reviewStatus.textContent = "Follow-up failed";
-        errorElement.textContent = error.message;
-        errorElement.hidden = false;
+        reportReviewError(project, "Follow-up failed", error.message);
     } finally {
         finishReviewRequest(request);
-        submitButton.disabled = false;
-        submitButton.textContent = "Send";
     }
 }
 
@@ -752,7 +898,7 @@ function fileEntries(files) {
     return Array.from(files, file => ({ file, path: file.webkitRelativePath || file.name }));
 }
 
-function applySelection(entries, sourceType) {
+function applySelection(entries, sourceType, newProject = false) {
     if (!entries.length) return;
     const supported = entries.filter(({ file }) => isSupported(file) && file.size <= maxFileSize);
     if (!supported.length) {
@@ -760,14 +906,12 @@ function applySelection(entries, sourceType) {
         return;
     }
 
-    const roots = new Set(supported.filter(item => item.path.includes("/")).map(item => item.path.split("/")[0]));
-    const folderName = roots.size === 1 ? [...roots][0] : "Selected folders";
-    const projectName = sourceType === "folder" ? folderName : `Project${projectNumber + 1}`;
-    const project = activeProject || createProject(projectName, sourceType);
-    const initialPromptInput = get("#initial-prompt");
+    const creating = newProject || !activeProject;
+    const project = creating ? createProject(uniqueProjectName(supported, sourceType), sourceType) : activeProject;
+    saveInitialPrompt();
     try {
         if (!appendFiles(project, supported, { maxFiles, maxUploadSize })) {
-            if (!reviewRequest) reviewStatus.textContent = "These files are already in the project";
+            if (!reviewRequests.has(project)) reviewStatus.textContent = "These files are already in the project";
             return;
         }
     } catch (error) {
@@ -775,57 +919,57 @@ function applySelection(entries, sourceType) {
         return;
         }
 
-    if (!activeProject) {
-        if (sourceType === "file") projectNumber += 1;
-        activeProject = project;
-        workspaceGeneration += 1;
+    if (creating) {
+        project.id = String(projects.length + 1);
+        projects.push(project);
+        selectProject(project);
+    } else {
+        cancelReviewRequest(project);
+        reviewErrors.delete(project);
+        renderActiveProject();
     }
-    if (initialPromptInput) project.initialPrompt = initialPromptInput.value.trim();
-    cancelReviewRequest();
-    renderFileList(project);
-    renderProjectOverview(project);
-    setReviewOverview(project);
-    renderHistory();
-    selectTab("review");
-    syncReviewControls();
-    setBreadcrumbs(project.name);
     const skipped = entries.length - supported.length;
     reviewStatus.textContent = skipped
         ? `Ready for review · ${skipped} file${skipped === 1 ? "" : "s"} skipped`
         : "Ready for review";
 }
 
-function chooseFiles(type) {
-    const input = type === "folder" ? folderUpload : documentUpload;
+function uniqueProjectName(files, type) {
+    const roots = new Set(files.filter(item => item.path.includes("/")).map(item => item.path.split("/")[0]));
+    const folderName = roots.size === 1 ? [...roots][0] : "Selected folders";
+    const base = type === "folder" ? folderName : `Project${projects.length + 1}`;
+    let name = base;
+    for (let suffix = 2; projects.some(project => project.name === name); suffix += 1) {
+        name = `${base} (${suffix})`;
+    }
+    return name;
+}
+
+function chooseFiles(input) {
     input.value = "";
     input.click();
 }
 
 documentUpload.addEventListener("change", event => applySelection(fileEntries(event.target.files), "file"));
 folderUpload.addEventListener("change", event => applySelection(fileEntries(event.target.files), "folder"));
-addFilesButton.addEventListener("click", () => chooseFiles("file"));
-addFolderButton.addEventListener("click", () => chooseFiles("folder"));
+newProjectUpload.addEventListener("change", event => applySelection(fileEntries(event.target.files), "file", true));
+newProjectFolderUpload.addEventListener("change", event => applySelection(fileEntries(event.target.files), "folder", true));
+addFilesButton.addEventListener("click", () => chooseFiles(documentUpload));
+addFolderButton.addEventListener("click", () => chooseFiles(folderUpload));
 documentViewer.addEventListener("click", event => {
     const source = event.target.closest("[data-upload-source]")?.dataset.uploadSource;
-    if (source) chooseFiles(source);
+    if (source) chooseFiles(source === "folder" ? folderUpload : documentUpload);
 });
 
-newProjectButton.addEventListener("click", () => {
-    cancelReviewRequest();
-    releasePreview();
-    activeProject = null;
-    workspaceGeneration += 1;
-    fileList.innerHTML = '<p class="empty-list">Uploaded documents will appear here.</p>';
-    fileListActions.hidden = true;
-    documentViewer.replaceChildren(uploadState.cloneNode(true));
-    updateUploadHint();
-    reviewTab.innerHTML = emptyReview;
-    renderHistory();
-    selectTab("review");
-    syncReviewControls();
-    setBreadcrumbs("No document selected");
-    reviewStatus.textContent = "Awaiting document";
-    documentViewer.querySelector("[data-upload-source='file']").focus();
+newProjectButton.addEventListener("click", () => newProjectDialog.showModal());
+get("#new-project-close").addEventListener("click", () => newProjectDialog.close());
+get("#choose-project-files").addEventListener("click", () => {
+    newProjectDialog.close();
+    chooseFiles(newProjectUpload);
+});
+get("#choose-project-folder").addEventListener("click", () => {
+    newProjectDialog.close();
+    chooseFiles(newProjectFolderUpload);
 });
 
 async function readDroppedEntry(entry, parent = "") {
@@ -879,36 +1023,32 @@ documentViewer.addEventListener("drop", async event => {
 });
 
 runButton.addEventListener("click", async () => {
-    if (!activeProject || reviewRequest || currentVersion(activeProject)) return;
     const project = activeProject;
-    project.initialPrompt = get("#initial-prompt")?.value.trim() ?? project.initialPrompt;
+    if (!project || reviewRequests.has(project) || currentVersion(project) || !isSelectedModelReady()) return;
+    saveInitialPrompt();
+    const prompt = project.initialPrompt;
     reviewTab.querySelector(".prompt-error")?.remove();
     const formData = new FormData();
     formData.append("project_name", project.name);
-    formData.append("initial_prompt", project.initialPrompt);
+    formData.append("initial_prompt", prompt);
     formData.append("user_context", getSavedContext());
+    if (selectedModelId) formData.append("model", selectedModelId);
     project.files.forEach(({ file, path }) => formData.append("files", file, path));
 
-    const request = beginReviewRequest("Reviewing your documents…");
-    reviewStatus.textContent = "Reviewing documents";
+    const request = beginReviewRequest(project, "Reviewing your documents…", "Reviewing documents");
     try {
         const data = await postReview("/api/reviews", formData, request);
         if (!requestIsCurrent(request)) return;
-        applyReviewResponse({
+        applyReviewResponse(project, {
             summary: data.summary,
             model: data.model,
-            prompt: project.initialPrompt,
+            prompt,
             sourceTexts: data.source_texts,
             ...responseCoverage(data),
         });
     } catch (error) {
         if (!requestIsCurrent(request)) return;
-        reviewStatus.textContent = "Review failed";
-        const errorElement = document.createElement("p");
-        errorElement.className = "prompt-error";
-        errorElement.textContent = error.message;
-        reviewTab.append(errorElement);
-        selectTab("review");
+        reportReviewError(project, "Review failed", error.message);
     } finally {
         finishReviewRequest(request);
     }
@@ -932,14 +1072,142 @@ settingsForm.addEventListener("submit", event => {
     settingsDialog.close();
 });
 
+function currentModelId() {
+    return selectedModelId || defaultModelId;
+}
+
+function isSelectedModelReady() {
+    return modelInventory?.models.includes(currentModelId()) || false;
+}
+
+function modelOptions() {
+    return [...modelMenu.querySelectorAll(".model-option")];
+}
+
+function focusModelOption(id = currentModelId()) {
+    const options = modelOptions();
+    const target = options.find(option => option.dataset.model === id) || options[0];
+    target?.focus();
+}
+
+function setModelMenu(open) {
+    modelMenu.hidden = !open;
+    modelPicker.setAttribute("aria-expanded", String(open));
+    if (open) {
+        focusModelOption();
+        checkInstalledModels();
+    }
+}
+
+function renderModelPicker() {
+    const current = currentModelId();
+    const focused = document.activeElement;
+    const focusedModel = focused?.dataset.model;
+    const restoreFocus = focused === modelPicker || modelMenu.contains(focused);
+    selectedModel.textContent = current || (modelError ? "Unavailable" : "Loading…");
+    modelPicker.setAttribute("aria-label", `Model selection, ${selectedModel.textContent}`);
+
+    const ids = modelInventory?.supported_models || (defaultModelId ? [defaultModelId] : []);
+    modelMenu.innerHTML = ids.map(id => {
+        const installed = modelInventory?.models.includes(id) || false;
+        const selected = id === current;
+        const status = installed ? "Installed locally"
+            : modelInventory ? "Not installed" : modelError ? "Status unavailable" : "Checking installation…";
+        return `
+            <button type="button" class="model-option${selected ? " selected" : ""}" data-model="${escapeHtml(id)}"
+                role="menuitemradio" aria-checked="${selected}" aria-disabled="${!installed}" tabindex="-1">
+                <span><strong>${escapeHtml(id)}</strong><small>${status}</small></span>
+                ${selected ? '<i class="fa-solid fa-check" aria-hidden="true"></i>' : ""}
+            </button>
+        `;
+    }).join("");
+    if (!ids.length) {
+        const status = document.createElement("p");
+        status.className = "model-menu-heading";
+        status.textContent = modelError ? "Model availability could not be checked." : "Checking local models…";
+        modelMenu.append(status);
+    }
+
+    modelWarning.textContent = modelError || (modelInventory && !isSelectedModelReady()
+        ? `Model ${current} is not installed. Choose an installed model or pull it in Ollama, then reopen the menu.`
+        : "");
+    modelWarning.hidden = !modelWarning.textContent;
+    syncReviewControls();
+    if (!modelMenu.hidden && restoreFocus) focusModelOption(focusedModel);
+}
+
+function checkInstalledModels() {
+    if (modelCheck) return modelCheck;
+    modelCheck = fetch("/api/models").then(async response => {
+        const data = await response.json().catch(() => null);
+        if (!response.ok || !Array.isArray(data?.models) || !Array.isArray(data.supported_models)
+            || typeof data.default_model !== "string") {
+            throw new Error(typeof data?.detail === "string" ? data.detail : "Could not check installed Ollama models.");
+        }
+        defaultModelId = data.default_model;
+        modelInventory = data;
+        if (selectedModelId && !data.supported_models.includes(selectedModelId)) selectedModelId = "";
+        modelError = "";
+    }).catch(error => {
+        modelInventory = null;
+        modelError = error.message;
+    }).finally(() => {
+        modelCheck = null;
+        renderModelPicker();
+    });
+    return modelCheck;
+}
+
+modelPicker.addEventListener("click", () => setModelMenu(modelMenu.hidden));
+modelPicker.addEventListener("keydown", event => {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    event.preventDefault();
+    setModelMenu(true);
+    if (event.key === "ArrowUp") modelOptions().at(-1)?.focus();
+});
+modelMenu.addEventListener("click", event => {
+    const option = event.target.closest(".model-option");
+    const id = option?.dataset.model;
+    if (!id || !modelInventory?.models.includes(id)) return;
+    selectedModelId = id === defaultModelId ? "" : id;
+    setModelMenu(false);
+    renderModelPicker();
+    modelPicker.focus();
+});
+modelMenu.addEventListener("keydown", event => {
+    if (event.key === "Tab") {
+        modelPicker.focus();
+        setModelMenu(false);
+        return;
+    }
+    const options = modelOptions();
+    const index = options.indexOf(document.activeElement);
+    const destinations = {
+        ArrowDown: (index + 1) % options.length,
+        ArrowUp: (index + options.length - 1) % options.length,
+        Home: 0,
+        End: options.length - 1,
+    };
+    if (!options.length || !Object.hasOwn(destinations, event.key)) return;
+    event.preventDefault();
+    options[destinations[event.key]].focus();
+});
+
 document.addEventListener("click", event => {
     if (!exportMenu.hidden && !exportMenu.contains(event.target) && !moreButton.contains(event.target)) {
         setExportMenu(false);
     }
+    if (!modelMenu.hidden && !modelMenu.contains(event.target) && !modelPicker.contains(event.target)) {
+        setModelMenu(false);
+    }
 });
 
 document.addEventListener("keydown", event => {
-    if (event.key === "Escape" && !exportMenu.hidden) {
+    if (event.key !== "Escape") return;
+    if (!modelMenu.hidden) {
+        setModelMenu(false);
+        modelPicker.focus();
+    } else if (!exportMenu.hidden) {
         setExportMenu(false);
         moreButton.focus();
     }
@@ -972,20 +1240,22 @@ async function loadConfiguration() {
         const response = await fetch("/api/config");
         if (!response.ok) throw new Error();
         const config = await response.json();
-        selectedModel.textContent = config.model;
+        if (!defaultModelId) defaultModelId = config.model;
         maxFileSize = config.max_file_bytes;
         maxUploadSize = config.max_upload_bytes;
         maxFiles = config.max_files;
         acceptedExtensions.clear();
         config.supported_extensions.forEach(extension => acceptedExtensions.add(extension.slice(1)));
-        for (const input of [documentUpload, folderUpload]) {
+        for (const input of [documentUpload, folderUpload, newProjectUpload, newProjectFolderUpload]) {
             input.accept = config.supported_extensions.join(",");
         }
     } catch {
-        selectedModel.textContent = "Unavailable";
+        // The API still validates uploads when its configuration cannot be read.
     }
     updateUploadHint();
+    renderModelPicker();
 }
 
 updateUploadHint();
 loadConfiguration();
+checkInstalledModels();

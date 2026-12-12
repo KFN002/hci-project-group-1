@@ -24,7 +24,13 @@
 
         <!-- model selection and setting buttons -->
         <nav class="top-actions" aria-label="Application actions">
-            <p class="model-picker">Model <strong id="what-model">Loading…</strong></p>
+            <div class="model-picker-wrap">
+                <button class="model-picker" id="model-picker" type="button" aria-label="Model Selection" aria-haspopup="menu" aria-expanded="false" aria-controls="model-menu">
+                    Model <strong id="what-model">Loading…</strong><i class="fa-solid fa-angle-down" aria-hidden="true"></i>
+                </button>
+                <div class="model-menu" id="model-menu" role="menu" aria-label="Available models" hidden></div>
+                <p class="model-warning" id="model-warning" role="status" hidden></p>
+            </div>
             <button class="icon-button" id="settings" type="button" aria-label="Settings" aria-haspopup="dialog" aria-controls="settings-dialog"><i class="fa-solid fa-gear"></i></button>
         </nav>
     </header>
@@ -40,13 +46,18 @@
                     <h1>My documents</h1>
                 </div>
             </div>
+            <button class="workspace-search-trigger" id="search-document-button" type="button" aria-haspopup="dialog" aria-controls="search-document-dialog">
+                <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                <span>Search Document</span>
+            </button>
+            <div class="workspace-projects" id="workspace-projects" role="group" aria-label="Projects" hidden></div>
             <div class="file-list" id="file-list">
                 <p class="empty-list">Uploaded documents will appear here.</p>
             </div>
             <div class="file-list-actions" id="file-list-actions" hidden>
+                <button class="add-files-button new-project-button" id="new-project-button" type="button" aria-haspopup="dialog" aria-controls="new-project-dialog"><i class="fa-solid fa-folder-plus" aria-hidden="true"></i> New project</button>
                 <button class="add-files-button" id="add-files-button" type="button"><i class="fa-solid fa-plus"></i> Add files</button>
                 <button class="add-files-button" id="add-folder-button" type="button"><i class="fa-solid fa-folder-plus"></i> Add folder</button>
-                <button class="add-files-button" id="new-project-button" type="button"><i class="fa-solid fa-folder-open"></i> New project</button>
             </div>
         </aside>
 
@@ -66,7 +77,7 @@
                 </div>
             </div>
 
-            <div class="document-viewer">
+            <div class="document-viewer" tabindex="-1">
                 <div class="upload-state" id="upload-dropzone">
                     <div class="upload-state-icon"><i class="fa-regular fa-file-lines"></i></div>
                     <h2>Start your document review</h2>
@@ -123,6 +134,42 @@
             </div>
         </aside>
     </main>
+
+    <input type="file" id="new-project-upload" accept=".pdf,.doc,.docx,.txt" multiple hidden>
+    <input type="file" id="new-project-folder-upload" accept=".pdf,.doc,.docx,.txt" webkitdirectory directory multiple hidden>
+
+    <dialog class="choice-dialog" id="new-project-dialog" aria-labelledby="new-project-title">
+        <div class="choice-dialog-content">
+            <header class="choice-dialog-heading">
+                <div>
+                    <p class="eyebrow">Workspace</p>
+                    <h2 id="new-project-title">Create a new project</h2>
+                </div>
+                <button class="settings-close" id="new-project-close" type="button" aria-label="Close dialog">
+                    <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                </button>
+            </header>
+            <p>Choose individual documents or select a folder to start a separate project.</p>
+            <div class="project-create-options">
+                <button class="add-files-button" id="choose-project-files" type="button"><i class="fa-solid fa-file-lines"></i> Choose files</button>
+                <button class="add-files-button" id="choose-project-folder" type="button"><i class="fa-solid fa-folder-open"></i> Choose folder</button>
+            </div>
+        </div>
+    </dialog>
+
+    <dialog class="search-dialog" id="search-document-dialog" aria-labelledby="search-document-title">
+        <div class="search-dialog-content">
+            <header class="search-dialog-heading">
+                <h2 id="search-document-title">Search documents</h2>
+                <button class="settings-close" id="search-document-close" type="button" aria-label="Close search">
+                    <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                </button>
+            </header>
+            <label class="visually-hidden" for="search-document-input">Search Document</label>
+            <input id="search-document-input" type="search" autocomplete="off" placeholder="Search documents...">
+            <div class="search-document-results" id="search-document-results" role="region" aria-label="Documents"></div>
+        </div>
+    </dialog>
 
     <dialog class="settings-dialog" id="settings-dialog" aria-labelledby="settings-title">
         <form class="settings-form" id="settings-form">

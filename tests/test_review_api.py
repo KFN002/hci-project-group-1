@@ -135,6 +135,44 @@ class ReviewApiTests(unittest.IsolatedAsyncioTestCase):
         status, _ = await request("/ready")
         self.assertEqual(status, 503)
 
+    async def test_model_choices_report_only_available_supported_models(self):
+        self.installed_models = [
+            {"name": "qwen2.5:latest"},
+            {"model": "gemma2:latest"},
+            {"name": "unlisted:latest"},
+            {"name": "review-test:latest"},
+        ]
+        status, content = await request("/api/models")
+
+        self.assertEqual(status, 200)
+        choices = json.loads(content)
+        self.assertEqual(choices["default_model"], "review-test:latest")
+        self.assertIn("llama3.2", choices["supported_models"])
+        self.assertCountEqual(choices["models"], ["qwen2.5", "gemma2", "review-test:latest"])
+
+    async def test_selected_model_is_used_for_initial_and_follow_up_reviews(self):
+        status, first = await post_form(
+            "/api/reviews", files=[("notes.txt", b"A detail.")], fields={"model": "qwen2.5"},
+        )
+        self.assertEqual(status, 200, first)
+        self.assertEqual(first["model"], "qwen2.5")
+        self.assertEqual(self.generated[-1]["model"], "qwen2.5")
+
+        status, followup = await post_form("/api/reviews/followup", fields={
+            "prompt": "Make the result shorter.",
+            "summary": first["summary"],
+            "model": "gemma2",
+        })
+        self.assertEqual(status, 200, followup)
+        self.assertEqual(followup["model"], "gemma2")
+        self.assertEqual(self.generated[-1]["model"], "gemma2")
+
+        status, _ = await post_form(
+            "/api/reviews", files=[("notes.txt", b"A detail.")], fields={"model": "unlisted"},
+        )
+        self.assertEqual(status, 400)
+        self.assertEqual(len(self.generated), 2)
+
     async def test_all_invalid_and_unsupported_uploads_skip_inference(self):
         for filename, content, expected in (
             ("unsupported.csv", b"col,data", 415),

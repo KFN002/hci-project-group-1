@@ -15,6 +15,8 @@ docker compose logs -f ollama-model
 
 The `ollama-model` service downloads the selected model the first time and exits once it is available. The named `ollama-models` volume keeps models between restarts. On a subsequent start, setup reuses the installed model. The first build and model download require an internet connection.
 
+To install an additional supported model, run `OLLAMA_MODEL=qwen2.5 make model` while the stack is running. Then select it from the model menu in the app.
+
 Open [Document Reviewer](http://127.0.0.1:8000) once the model is ready. The app binds to the host loopback interface and talks to Ollama on the Compose network. The browser assets ship with the app.
 
 ```bash
@@ -62,7 +64,7 @@ uv sync --locked
 uv run --locked dr
 ```
 
-Make sure to keep Ollama running in the background while using the app. The app uses `llama3.2` by default and can be configured with `OLLAMA_MODEL` if you install and select a different model.
+Keep Ollama running while using the app. The app supports the local Ollama models `llama3.2`, `qwen2.5`, and `gemma2`. You can select one from the model menu after installing it with `ollama pull <model>`. Set `OLLAMA_MODEL` to change the default.
 
 #### Without `uv`
 

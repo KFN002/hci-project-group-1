@@ -128,12 +128,27 @@ async def review_config() -> dict[str, object]:
     }
 
 
+@app.get("/api/models")
+async def list_models() -> dict[str, object]:
+    ollama = Ollama.from_environment()
+    try:
+        available = await run_in_threadpool(ollama.available_models)
+    except HTTPException as exc:
+        raise HTTPException(503, "Ollama is unavailable or did not return its installed models.") from exc
+    return {
+        "default_model": ollama.model,
+        "supported_models": ollama.supported_models(),
+        "models": available,
+    }
+
+
 @app.post("/api/reviews")
 async def create_review(
     files: list[UploadFile] = File(...),
     project_name: str = Form("Project"),
     initial_prompt: str = Form(""),
     user_context: str = Form(""),
+    model: str | None = Form(None),
 ) -> dict[str, object]:
     if len(files) > MAX_FILES:
         raise HTTPException(413, f"A review can include up to {MAX_FILES} files.")
@@ -145,6 +160,7 @@ async def create_review(
         if uploaded.size is not None and uploaded.size > MAX_FILE_BYTES:
             raise HTTPException(413, f"{filename} exceeds the 25 MiB per-file limit.")
 
+    ollama = Ollama.from_environment().for_review(model)
     sources = []
     for index, uploaded in enumerate(files, start=1):
         sources.append(await run_in_threadpool(
@@ -153,7 +169,6 @@ async def create_review(
     if not any(source.text.strip() for source in sources):
         raise HTTPException(422, "No document text could be extracted. Use readable text files or searchable PDFs.")
 
-    ollama = Ollama.from_environment()
     context = build_context(ollama, sources, project_name, initial_prompt, user_context)
     output, output_truncated = await run_in_threadpool(ollama.generate, context.prompt)
     summary, confidence = parse_review(output)
@@ -175,11 +190,12 @@ async def follow_up_review(
     source_catalog: str = Form(""),
     user_context: str = Form(""),
     sources: str = Form(""),
+    model: str | None = Form(None),
 ) -> dict[str, object]:
     if not prompt.strip() or not summary.strip():
         raise HTTPException(422, "Enter a follow-up request and provide an existing summary.")
+    ollama = Ollama.from_environment().for_review(model)
     documents = followup_sources(sources, source_catalog)
-    ollama = Ollama.from_environment()
     context = build_context(ollama, documents, project_name, prompt, user_context, previous_summary=summary)
     output, output_truncated = await run_in_threadpool(ollama.generate, context.prompt)
     response, confidence = parse_review(output)

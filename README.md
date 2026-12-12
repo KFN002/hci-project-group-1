@@ -26,7 +26,8 @@ uv sync
 uv run dr
 ```
 
-Make sure to keep Ollama running in the background while using the app. The app uses `llama3.2` by default and can be configured with `OLLAMA_MODEL` if you install and select a different model.
+Make sure to keep Ollama running in the background while using the app. 
+The app supports the local Ollama models `llama3.2`, `qwen2.5`, and `gemma2`. You can select one from the model menu after installing it with `ollama pull <model>`. These local models do not require API keys.
 
 ### Without `uv`
 

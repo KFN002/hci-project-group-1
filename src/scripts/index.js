@@ -1,7 +1,7 @@
 import { get, q } from "./utils/elem.js";
 import { escapeHtml, formatBytes, extensionOf, fileIcon } from "./utils/format.js";
 import { downloadTextFile, printSummaryPdf } from "./utils/export.js";
-import { extractCitationReferences, findLooseMatch, findSourcePassage, keywords, lastSentenceBoundary, splitSentences } from "./utils/citations.js";
+import { extractCitationReferences, findSourcePassage, keywords, lastSentenceBoundary, splitSentences } from "./utils/citations.js";
 import { applyTheme, getSavedContext, getSavedTheme, saveContext, saveTheme } from "./utils/settings.js";
 
 // elements
@@ -9,6 +9,8 @@ const tabs = q(".tab", document, true);
 const tab_content = q(".tab-content", document, true);
 const documentUpload = get("#document-upload");
 const folderUpload = get("#folder-upload");
+const newProjectUpload = get("#new-project-upload");
+const newProjectFolderUpload = get("#new-project-folder-upload");
 const fileList = get("#file-list");
 const documentViewer = q(".document-viewer");
 const reviewTab = get("#review-tab");
@@ -20,6 +22,7 @@ const documentPanel = q(".document-panel");
 const modelPicker = get("#model-picker");
 const modelMenu = get("#model-menu");
 const selectedModel = get("#what-model");
+const modelWarning = get("#model-warning");
 const settingsButton = get("#settings");
 const settingsDialog = get("#settings-dialog");
 const settingsForm = get("#settings-form");
@@ -30,9 +33,14 @@ const maxFileSize = 25 * 1024 * 1024;
 
 // global constants
 let projectNumber = 0;
+let projects = [];
 let activeProject = null;
 let previewUrl = null;
 let pendingTheme = getSavedTheme();
+let selectedModelId = "llama3.2";
+let installedModels = null;
+let modelStatusLoaded = false;
+let ollamaAvailable = false;
 
 applyTheme(pendingTheme);
 
@@ -40,10 +48,68 @@ applyTheme(pendingTheme);
 const fileListActions = get("#file-list-actions");
 const addFilesButton = get("#add-files-button");
 const addFolderButton = get("#add-folder-button");
+const newProjectButton = get("#new-project-button");
+const newProjectDialog = get("#new-project-dialog");
+const searchButton = get("#search-document-button");
+const searchDialog = get("#search-document-dialog");
+const searchInput = get("#search-document-input");
+const searchResults = get("#search-document-results");
 const moreButton = get("#more");
 const exportMenu = get("#export-menu");
 const exportMarkdownButton = get("#export-markdown");
 const exportPdfButton = get("#export-pdf");
+
+function createProject(project) {
+    projectNumber += 1;
+    project.id = `project-${projectNumber}`;
+    const baseName = project.name || `Project${projectNumber}`;
+    let name = baseName;
+    let suffix = 2;
+    while(projects.some(item => item.name === name)) {
+        name = `${baseName} (${suffix})`;
+        suffix += 1;
+    }
+    project.name = name;
+    projects.push(project);
+    activeProject = project;
+    return project;
+}
+
+function hasAcceptedVersion(project) {
+    return Boolean(project?.versions?.some(version => version.status === "accepted"));
+}
+
+function updateRunButton() {
+    const accepted = hasAcceptedVersion(activeProject);
+    const reviewing = Boolean(activeProject?.isReviewing);
+    runButton.disabled = !activeProject || accepted || reviewing || !isSelectedModelReady();
+    runWrapper.hidden = !activeProject || accepted;
+    runButton.title = accepted
+        ? "This project already has an accepted summary. Create a new project to run another review."
+        : "";
+    runButton.setAttribute("aria-description", runButton.title);
+    runButton.innerHTML = reviewing
+        ? '<i class="fa-solid fa-rotate-right is-spinning"></i> Reviewing...'
+        : '<i class="fa-solid fa-rotate-right"></i> Run review';
+    addFilesButton.disabled = accepted;
+    addFilesButton.title = accepted
+        ? "This project has an accepted summary. Create a new project to review additional files."
+        : "";
+}
+
+function isSelectedModelReady() {
+    return Array.isArray(installedModels) && installedModels.includes(selectedModelId);
+}
+
+function initialFocusMarkup(project) {
+    if(hasAcceptedVersion(project)) return "";
+    return `
+        <div class="initial-focus">
+            <label class="initial-prompt-label" for="initial-prompt">Initial summary focus <span>Optional</span></label>
+            <textarea id="initial-prompt" rows="3" placeholder="Focus on risks, key calculations, or missing evidence...">${escapeHtml(project.initialPrompt || "")}</textarea>
+        </div>
+    `;
+}
 
 /**
  * utility to check if file is supported based on its extension
@@ -143,10 +209,7 @@ function setReviewOverview(project) {
                 <div><strong>${formatBytes(totalSize)}</strong><span>Total size</span></div>
                 <div><strong>${project.type === "folder" ? "Folder" : "Project"}</strong><span>Source</span></div>
             </div>
-            <div class="initial-focus">
-                <label class="initial-prompt-label" for="initial-prompt">Initial summary focus <span>Optional</span></label>
-                <textarea id="initial-prompt" rows="3" placeholder="Focus on risks, key calculations, or missing evidence...">${escapeHtml(project.initialPrompt || "")}</textarea>
-            </div>
+            ${initialFocusMarkup(project)}
             <div class="overview-section">
                 <h4>Files included</h4>
                 <div class="review-file-list">
@@ -165,33 +228,34 @@ function setReviewOverview(project) {
 }
 
 /**
- * adds a new summary version to the active project and renders the history tab.
+ * adds a new summary version to a project and renders its history when active.
  */
-function addVersion(summary, model, confidence, prompt = "") {
-    activeProject.versions ||= [];
+function addVersion(project, summary, model, confidence, prompt = "") {
+    project.versions ||= [];
     const version = {
-        id: `${Date.now()}-${activeProject.versions.length}`,
-        number: activeProject.versions.length + 1,
+        id: `${Date.now()}-${project.versions.length}`,
+        number: project.versions.length + 1,
         summary,
         model,
         confidence,
         prompt,
         status: "pending",
-        previousVersionId: activeProject.activeVersionId || null,
+        previousVersionId: project.activeVersionId || null,
         createdAt: new Date(),
     };
-    activeProject.versions.push(version);
-    activeProject.activeVersionId = version.id;
-    renderHistory();
+    project.versions.push(version);
+    project.activeVersionId = version.id;
+    if(project === activeProject) renderHistory(project);
     return version;
 }
 
 /**
  * renders the history tab with the history of the active project
  */
-function renderHistory() {
+function renderHistory(project = activeProject) {
     const historyTab = get("#history-tab");
-    const versions = activeProject?.versions || [];
+    if(project !== activeProject) return;
+    const versions = project?.versions || [];
     if(!versions.length) {
         historyTab.innerHTML = `
             <div class="insights-empty">
@@ -254,6 +318,16 @@ function exportSummaryPdf() {
  */
 function renderFileList(project) {
     fileList.innerHTML = `
+        ${projects.length > 1 ? `
+            <div class="project-switcher-list" role="group" aria-label="Projects">
+                ${projects.map(item => `
+                    <button type="button" class="project-switcher ${item.id === project.id ? "active" : ""}" data-project-id="${escapeHtml(item.id)}" aria-pressed="${item.id === project.id}">
+                        <i class="fa-solid fa-folder${item.id === project.id ? "-open" : ""}" aria-hidden="true"></i>
+                        <span>${escapeHtml(item.name)}</span>
+                    </button>
+                `).join("")}
+            </div>
+        ` : ""}
         <h3 class="project-heading">
             <button type="button" class="project-heading-button" title="Return to ${escapeHtml(project.name)} overview">
                 <i class="fa-solid fa-folder-open"></i>
@@ -263,6 +337,10 @@ function renderFileList(project) {
         <div class="project-files"></div>
     `;
     fileListActions.hidden = false;
+
+    fileList.querySelectorAll(".project-switcher").forEach(button => {
+        button.addEventListener("click", () => selectProject(button.dataset.projectId));
+    });
 
     fileList.querySelector(".project-heading-button").addEventListener("click",() => {
         fileList.querySelectorAll(".file-row").forEach(row => row.classList.remove("active"));
@@ -327,6 +405,126 @@ function renderProjectOverview(project) {
         row.addEventListener("click",() => selectFile(Number(row.dataset.fileIndex)));
     });
 }
+
+function renderReviewResults(project) {
+    const activeVersion = project.versions?.find(version => version.id === project.activeVersionId);
+    reviewTab.innerHTML = `
+        <div class="review-results">
+            <div class="review-result-heading">
+                <div>
+                    <p class="eyebrow">${activeVersion?.status === "accepted" ? "Accepted review" : activeVersion?.status === "rejected" ? "Review rejected" : "Review awaiting decision"}</p>
+                    <h3>${escapeHtml(project.name)}</h3>
+                </div>
+                <div class="confidence-score">${escapeHtml(String(project.summaryFile.confidence))}%<span>Confidence</span></div>
+            </div>
+            <div class="summary-card">
+                <h4>Generated summary</h4>
+                <p>The project summary is available in the center panel and as <strong>Summary.md</strong> in the project file list.</p>
+            </div>
+            ${initialFocusMarkup(project)}
+            <div class="overview-section">
+                <h4>Supporting evidence</h4>
+                ${project.files.map(file => `
+                    <div class="evidence-row">
+                        <i class="fa-regular ${fileIcon(file)}"></i>
+                        <div><strong>${escapeHtml(file.name)}</strong><span>${extensionOf(file).toUpperCase()} · ${formatBytes(file.size)}</span></div>
+                    </div>
+                `).join("")}
+            </div>
+        </div>
+    `;
+}
+
+function selectProject(projectId) {
+    const project = projects.find(item => item.id === projectId);
+    if(!project || project === activeProject) return;
+
+    const initialPromptInput = get("#initial-prompt");
+    if(initialPromptInput && activeProject) {
+        activeProject.initialPrompt = initialPromptInput.value.trim();
+    }
+
+    activeProject = project;
+    renderFileList(project);
+    renderHistory(project);
+    if(project.summaryFile) {
+        showSummary();
+        renderReviewResults(project);
+    } else {
+        renderProjectOverview(project);
+        setReviewOverview(project);
+    }
+    tabs.forEach(tab => tab.classList.toggle("active", tab.dataset.tab === "review"));
+    tab_content.forEach(content => content.classList.toggle("hidden", content.id !== "review-tab"));
+    reviewStatus.innerHTML = project.isReviewing
+        ? "<i></i> Reviewing"
+        : project.summaryFile ? "<i></i> Review complete" : "<i></i> Ready for review";
+    setBreadcrumbs(project.name);
+    moreButton.disabled = !project.summaryFile;
+    updateRunButton();
+}
+
+function renderDocumentSearch(query = "") {
+    const normalizedQuery = query.trim().toLocaleLowerCase();
+    const matches = projects.flatMap(project => [
+        ...project.files.map((file, index) => ({
+            project,
+            file,
+            index,
+            path: file.webkitRelativePath || file.name,
+            isSummary: false,
+        })),
+        ...(project.summaryFile ? [{
+            project,
+            file: project.summaryFile,
+            index: -1,
+            path: "Summary.md",
+            isSummary: true,
+        }] : []),
+    ]).filter(item => (
+        !normalizedQuery
+        || item.file.name.toLocaleLowerCase().includes(normalizedQuery)
+        || item.path.toLocaleLowerCase().includes(normalizedQuery)
+        || item.project.name.toLocaleLowerCase().includes(normalizedQuery)
+    ));
+
+    if(!matches.length) {
+        searchResults.innerHTML = '<p class="search-no-results">No files found.</p>';
+        return;
+    }
+
+    searchResults.innerHTML = matches.map(item => `
+        <button type="button" class="search-document-result" role="option" data-project-id="${escapeHtml(item.project.id)}" data-file-index="${item.index}" data-is-summary="${item.isSummary}">
+            <i class="fa-regular ${fileIcon(item.file)}" aria-hidden="true"></i>
+            <span><strong>${escapeHtml(item.file.name)}</strong><small>${escapeHtml(item.project.name)} · ${escapeHtml(item.path)}</small></span>
+            <i class="fa-solid fa-arrow-right" aria-hidden="true"></i>
+        </button>
+    `).join("");
+
+    searchResults.querySelectorAll(".search-document-result").forEach(button => {
+        button.addEventListener("click", () => {
+            const projectId = button.dataset.projectId;
+            const fileIndex = Number(button.dataset.fileIndex);
+            const isSummary = button.dataset.isSummary === "true";
+            searchDialog.close();
+            if(activeProject?.id !== projectId) selectProject(projectId);
+            if(isSummary) showSummary();
+            else selectFile(fileIndex);
+        });
+    });
+}
+
+searchButton.addEventListener("click", () => {
+    searchInput.value = "";
+    renderDocumentSearch();
+    searchDialog.showModal();
+    searchInput.focus();
+});
+searchInput.addEventListener("input", () => renderDocumentSearch(searchInput.value));
+get("#search-document-close").addEventListener("click", () => searchDialog.close());
+searchDialog.addEventListener("click", event => {
+    if(event.target === searchDialog) searchDialog.close();
+});
 
 /**
  * selects a file from the active project and displays its content in the document viewer.
@@ -418,7 +616,7 @@ function showSummary() {
                 <label for="summary-prompt-input">Ask about this summary</label>
                 <div class="summary-prompt-row">
                     <input id="summary-prompt-input" name="prompt" type="text" autocomplete="off" placeholder="Ask a follow-up question..." required>
-                    <button type="submit"><i class="fa-solid fa-arrow-up"></i><span>Send</span></button>
+                    <button type="submit" ${isSelectedModelReady() ? "" : "disabled"}><i class="fa-solid fa-arrow-up"></i><span>Send</span></button>
                 </div>
             </form>
         </article>
@@ -448,14 +646,14 @@ function renderVersionDecision(version) {
     `;
 }
 
-function activateVersion(version) {
-    activeProject.activeVersionId = version.id;
-    activeProject.summaryFile = {
+function activateVersion(project, version) {
+    project.activeVersionId = version.id;
+    project.summaryFile = {
         name: "Summary.md",
         summary: version.summary,
         model: version.model,
         confidence: version.confidence,
-        sourceTexts: activeProject.summaryFile?.sourceTexts || [],
+        sourceTexts: project.summaryFile?.sourceTexts || [],
         highlights: [],
     };
 }
@@ -463,7 +661,7 @@ function activateVersion(version) {
 function viewVersion(versionId) {
     const version = activeProject?.versions?.find(item => item.id === versionId);
     if(!version) return;
-    activateVersion(version);
+    activateVersion(activeProject, version);
     moreButton.disabled = false;
     setBreadcrumbs(activeProject.name, "Summary.md", `Version ${version.number}`);
 
@@ -512,19 +710,21 @@ function decideVersion(versionId, decision) {
 
     version.status = decision;
     if(decision === "accepted") {
-        activateVersion(version);
+        activateVersion(activeProject, version);
         showSummary();
     } else {
         const fallback = activeProject.versions.find(item => item.id === version.previousVersionId && item.status === "accepted")
             || activeProject.versions.slice().reverse().find(item => item.status === "accepted");
         if(fallback) {
-            activateVersion(fallback);
+            activateVersion(activeProject, fallback);
             showSummary();
         } else {
             viewVersion(version.id);
         }
     }
     renderHistory();
+    renderReviewResults(activeProject);
+    updateRunButton();
 }
 
 /**
@@ -539,18 +739,19 @@ function buildHighlight(sentence, index) {
     let best = null;
 
     for(const source of activeProject.summaryFile.sourceTexts || []) {
-        const sourceWords = keywords(source.text);
+        const location = findSourcePassage(source.text, "", sentence);
+        if(!location) continue;
+
+        const sourceWords = keywords(location.match);
         const overlap = [...summaryWords].filter(word => sourceWords.has(word)).length;
         const score = summaryWords.size ? overlap / summaryWords.size : 0;
-        const location = findLooseMatch(source.text, sentence);
         const candidate = { source, score, overlap, location };
         if(!best || candidate.score > best.score || (candidate.score === best.score && candidate.location && !best.location)) {
             best = candidate;
         }
     }
 
-    const minimumOverlap = summaryWords.size <= 3 ? 2 : 3;
-    const hasEvidence = best && best.score >= 0.35 && best.overlap >= minimumOverlap && best.location;
+    const hasEvidence = best && best.score >= 0.35 && best.overlap >= 2;
     return {
         id: `highlight-${index}`,
         text: sentence,
@@ -652,32 +853,56 @@ function highlightInlineCitations(container, references) {
     while(walker.nextNode()) textNodes.push(walker.currentNode);
 
     textNodes.forEach(node => {
-        const matches = [...node.textContent.matchAll(/\[(\d+)(?:\s*:\s*([^\]]+))?\](?:\s*\[(\d+)(?:\s*:\s*([^\]]+))?\])*/g)];
+        const text = node.textContent;
+        const citationTokens = [...text.matchAll(
+            /\[(\d+)(?:\s*:\s*(?:"((?:\\.|[^"\\])*)"|“([^”]*)”|‘([^’]*)’|([^\]]*)))?\]/g,
+        )];
+        const matches = [];
+        citationTokens.forEach(token => {
+            const previous = matches.at(-1);
+            if(previous && !text.slice(previous.end, token.index).trim()) {
+                previous.end = token.index + token[0].length;
+                previous.citations.push(token);
+            } else {
+                matches.push({
+                    index: token.index,
+                    end: token.index + token[0].length,
+                    citations: [token],
+                });
+            }
+        });
+
         for(let matchIndex = matches.length - 1; matchIndex >= 0; matchIndex -= 1) {
             const match = matches[matchIndex];
-        const citationNumbers = [...match[0].matchAll(/\[(\d+)(?:\s*:\s*([^\]]+))?\]/g)]
-            .map(citation => ({
+            const citationNumbers = match.citations.map(citation => ({
                 number: citation[1],
-                quote: (citation[2] || "")
-                    .trim()
-                    .replace(/^(?:"|“|‘)([\s\S]*)(?:"|”|’)$/, "$1")
+                quote: (citation[2] ?? citation[3] ?? citation[4] ?? citation[5] ?? "")
+                    .replace(/\\"/g, '"')
                     .trim(),
             }));
-            const text = node.textContent;
             const citationStart = match.index;
             const prefix = text.slice(0, citationStart);
-            const boundary = lastSentenceBoundary(prefix) + 1;
-            let phraseStart = boundary + (prefix.slice(boundary).match(/^\s*/)?.[0].length || 0);
-            let phraseEnd = citationStart;
-            while(phraseEnd > phraseStart && /\s/.test(text[phraseEnd - 1])) phraseEnd -= 1;
-
-            if(phraseStart >= phraseEnd && /[.!?]$/.test(prefix.trimEnd())) {
-                phraseEnd = prefix.trimEnd().length - 1;
-                const previousText = prefix.slice(0, phraseEnd);
-                const previousBoundary = lastSentenceBoundary(previousText) + 1;
-                phraseStart = previousBoundary
-                    + (previousText.slice(previousBoundary).match(/^\s*/)?.[0].length || 0);
+            const phraseEnd = prefix.trimEnd().length;
+            let boundarySearchEnd = phraseEnd;
+            let hasTerminalPunctuation = false;
+            while(boundarySearchEnd > 0) {
+                const character = prefix[boundarySearchEnd - 1];
+                if(/[.!?]/.test(character)) {
+                    hasTerminalPunctuation = true;
+                    boundarySearchEnd -= 1;
+                    continue;
+                }
+                if(/["'’”»)\]}]/.test(character)) {
+                    boundarySearchEnd -= 1;
+                    continue;
+                }
+                break;
             }
+            const boundaryText = hasTerminalPunctuation
+                ? prefix.slice(0, boundarySearchEnd)
+                : prefix;
+            const boundary = lastSentenceBoundary(boundaryText) + 1;
+            const phraseStart = boundary + (boundaryText.slice(boundary).match(/^\s*/)?.[0].length || 0);
 
             if(phraseStart >= phraseEnd) {
                 let previousSibling = node.previousSibling;
@@ -704,13 +929,13 @@ function highlightInlineCitations(container, references) {
                             : "No supporting source match found";
                     }
                 }
-                node.deleteData(citationStart, match[0].length);
+                node.deleteData(citationStart, match.end - citationStart);
                 continue;
             }
 
             const phrase = prefix.slice(phraseStart, phraseEnd).trimEnd();
             if(!phrase) {
-                node.deleteData(citationStart, match[0].length);
+                node.deleteData(citationStart, match.end - citationStart);
                 continue;
             }
 
@@ -736,8 +961,8 @@ function highlightInlineCitations(container, references) {
 
             const after = mark.nextSibling;
             if(after?.nodeType === Node.TEXT_NODE) {
-                const markerOffset = after.textContent.indexOf(match[0]);
-                if(markerOffset >= 0) after.deleteData(markerOffset, match[0].length);
+                const markerOffset = after.textContent.indexOf(text.slice(citationStart, match.end));
+                if(markerOffset >= 0) after.deleteData(markerOffset, match.end - citationStart);
                 if(!after.textContent) after.remove();
             }
         }
@@ -810,7 +1035,15 @@ function prepareSummaryHighlights() {
     // highlight supported statements the model left unbolded
     highlightSupportedStatements(container);
     container.querySelectorAll(".summary-highlight").forEach(mark => {
+        mark.setAttribute("role", "button");
+        mark.tabIndex = 0;
         mark.addEventListener("click", () => showHighlightDetails(mark.dataset.highlightId));
+        mark.addEventListener("keydown", event => {
+            if(event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                showHighlightDetails(mark.dataset.highlightId);
+            }
+        });
     });
 }
 
@@ -892,7 +1125,14 @@ async function submitSummaryPrompt(event) {
     const input = form.elements.prompt;
     const prompt = input.value.trim();
     if(!prompt || !activeProject?.summaryFile) return;
+    if(!isSelectedModelReady()) {
+        updateModelAvailability();
+        return;
+    }
 
+    const project = activeProject;
+    const summaryFile = project.summaryFile;
+    const previousVersion = project.versions?.find(version => version.id === project.activeVersionId);
     const submitButton = form.querySelector("button[type='submit']");
     submitButton.disabled = true;
     submitButton.classList.remove("is-success");
@@ -902,37 +1142,45 @@ async function submitSummaryPrompt(event) {
 
     const formData = new FormData();
     formData.append("prompt", prompt);
-    formData.append("summary", activeProject.summaryFile.summary);
-    formData.append("project_name", activeProject.name);
+    formData.append("summary", summaryFile.summary);
+    formData.append("project_name", project.name);
     formData.append(
         "source_catalog",
-        (activeProject.summaryFile.sourceTexts || [])
+        (summaryFile.sourceTexts || [])
             .map((source, index) => `## Source [${source.id || index + 1}]: ${source.filename}\n${source.text}`)
             .join("\n"),
     );
     formData.append("user_context", getSavedContext());
+    formData.append("model", selectedModelId);
 
     try {
         const response = await fetch("/api/reviews/followup", { method: "POST", body: formData });
         const data = await response.json();
         if(!response.ok) throw new Error(data.detail || "Follow-up request failed");
 
+        if(previousVersion?.status === "pending") previousVersion.status = "accepted";
         const version = addVersion(
+            project,
             data.response.trim(),
             data.model,
-            activeProject.summaryFile.confidence,
+            summaryFile.confidence,
             prompt,
         );
-        activateVersion(version);
+        activateVersion(project, version);
+        renderHistory(project);
+        if(project === activeProject) {
+            renderReviewResults(project);
+            updateRunButton();
+        }
         hideLoadingOverlay();
         submitButton.classList.remove("is-loading");
         submitButton.classList.add("is-success");
         submitButton.innerHTML = '<i class="fa-solid fa-check"></i><span>Sent</span>';
         await new Promise(resolve => setTimeout(resolve, 550));
-        showSummary();
+        if(project === activeProject) showSummary();
     } catch(error) {
         hideLoadingOverlay();
-        reviewStatus.innerHTML = "<i></i> Prompt failed";
+        if(project === activeProject) reviewStatus.innerHTML = "<i></i> Prompt failed";
         const errorElement = document.createElement("p");
         errorElement.className = "prompt-error";
         errorElement.textContent = error.message;
@@ -953,39 +1201,34 @@ function applySelection(files, sourceType) {
         return;
     }
     const initialPromptInput = get("#initial-prompt");
-    const initialPrompt = initialPromptInput?.value.trim() || "";
+    if(initialPromptInput && activeProject) {
+        activeProject.initialPrompt = initialPromptInput.value.trim();
+    }
 
-    if(sourceType === "folder") {
+    if(sourceType === "folder" || sourceType === "new-project-folder") {
         const relativePath = supported[0].webkitRelativePath || "";
         const folderName = relativePath.split("/")[0] || "Selected folder";
-        if(activeProject && activeProject.type === "folder" && activeProject.name === folderName) {
-            const existing = new Set(activeProject.files.map(file => `${file.name}:${file.size}:${file.lastModified}`));
-            supported.forEach(file => {
-                const key = `${file.name}:${file.size}:${file.lastModified}`;
-                if(!existing.has(key)) activeProject.files.push(file);
-            });
-        } else {
-            activeProject = { name: folderName, type: "folder", files: supported, initialPrompt };
-        }
+        createProject({ name: folderName, type: "folder", files: supported, initialPrompt: "" });
+    } else if(sourceType === "new-project" || !activeProject || activeProject.type !== "file" || hasAcceptedVersion(activeProject)) {
+        createProject({
+            name: `Project${projectNumber + 1}`,
+            type: "file",
+            files: supported,
+            initialPrompt: "",
+        });
     } else {
-        if(activeProject && activeProject.type === "file") {
-            const existing = new Set(activeProject.files.map(file => `${file.name}:${file.size}:${file.lastModified}`));
-            supported.forEach(file => {
-                const key = `${file.name}:${file.size}:${file.lastModified}`;
-                if(!existing.has(key)) activeProject.files.push(file);
-            });
-        } else {
-            projectNumber += 1;
-            activeProject = { name: `Project${projectNumber}`, type: "file", files: supported, initialPrompt };
-        }
+        const existing = new Set(activeProject.files.map(file => `${file.name}:${file.size}:${file.lastModified}`));
+        supported.forEach(file => {
+            const key = `${file.name}:${file.size}:${file.lastModified}`;
+            if(!existing.has(key)) activeProject.files.push(file);
+        });
     }
-    if(initialPromptInput && activeProject) activeProject.initialPrompt = initialPrompt;
 
     renderFileList(activeProject);
     renderProjectOverview(activeProject);
     setReviewOverview(activeProject);
-    runButton.disabled = false;
-    runWrapper.hidden = Boolean(activeProject.summaryFile);
+    renderHistory(activeProject);
+    updateRunButton();
     reviewStatus.innerHTML = "<i></i> Ready for review";
     setBreadcrumbs(activeProject.name);
     moreButton.disabled = true;
@@ -998,10 +1241,22 @@ function applySelection(files, sourceType) {
 
 documentUpload.addEventListener("change",(event) => {
     applySelection(event.target.files, "file");
+    event.target.value = "";
 });
 
 folderUpload.addEventListener("change",(event) => {
     applySelection(event.target.files, "folder");
+    event.target.value = "";
+});
+
+newProjectUpload.addEventListener("change",(event) => {
+    applySelection(event.target.files, "new-project");
+    event.target.value = "";
+});
+
+newProjectFolderUpload.addEventListener("change",(event) => {
+    applySelection(event.target.files, "new-project-folder");
+    event.target.value = "";
 });
 
 addFilesButton?.addEventListener("click",() => {
@@ -1012,6 +1267,22 @@ addFilesButton?.addEventListener("click",() => {
 addFolderButton?.addEventListener("click",() => {
     folderUpload.value = "";
     folderUpload.click();
+});
+
+newProjectButton?.addEventListener("click",() => {
+    newProjectDialog.showModal();
+});
+
+get("#new-project-close").addEventListener("click", () => newProjectDialog.close());
+get("#choose-project-files").addEventListener("click", () => {
+    newProjectDialog.close();
+    newProjectUpload.value = "";
+    newProjectUpload.click();
+});
+get("#choose-project-folder").addEventListener("click", () => {
+    newProjectDialog.close();
+    newProjectFolderUpload.value = "";
+    newProjectFolderUpload.click();
 });
 
 async function readDroppedEntry(entry, path = "") {
@@ -1114,81 +1385,61 @@ documentViewer.addEventListener("drop", event => {
     applySelection(event.dataTransfer.files, "file");
 });
 
-runButton.addEventListener("click",() => {
-    if(!activeProject) return;
+runButton.addEventListener("click", async () => {
+    const project = activeProject;
+    if(!project || project.isReviewing || hasAcceptedVersion(project) || !isSelectedModelReady()) {
+        updateModelAvailability();
+        return;
+    }
 
-    activeProject.initialPrompt = get("#initial-prompt")?.value.trim() || activeProject.initialPrompt || "";
-    runButton.disabled = true;
-    runButton.innerHTML = '<i class="fa-solid fa-rotate-right is-spinning"></i> Reviewing...';
-    reviewStatus.innerHTML = "<i></i> Reviewing";
+    project.initialPrompt = get("#initial-prompt")?.value.trim() || project.initialPrompt || "";
+    project.isReviewing = true;
+    updateRunButton();
+    if(project === activeProject) reviewStatus.innerHTML = "<i></i> Reviewing";
     showLoadingOverlay("Reviewing your documents...");
 
     const formData = new FormData();
-    formData.append("project_name", activeProject.name);
-    formData.append("initial_prompt", activeProject.initialPrompt || "");
+    formData.append("project_name", project.name);
+    formData.append("initial_prompt", project.initialPrompt || "");
     formData.append("user_context", getSavedContext());
-    activeProject.files.forEach(file => formData.append("files", file, file.name));
+    formData.append("model", selectedModelId);
+    project.files.forEach(file => formData.append("files", file, file.name));
 
-    fetch("/api/reviews", { method: "POST", body: formData })
-        .then(async response => {
-            const data = await response.json();
-            if(!response.ok) throw new Error(data.detail || "Review generation failed");
-            return data;
-        })
-        .then(data => {
-            activeProject.summaryFile = {
-                name: data.filename,
-                summary: data.summary,
-                model: data.model,
-                confidence: Number(data.confidence),
-                sourceTexts: (data.source_texts || []).map((source, index) => ({
-                    id: String(source.id || index + 1),
-                    filename: source.filename,
-                    text: source.text,
-                })),
-            };
-            const version = addVersion(
-                data.summary,
-                data.model,
-                Number(data.confidence),
-                activeProject.initialPrompt || "",
-            );
-            activateVersion(version);
-            renderFileList(activeProject);
+    try {
+        const response = await fetch("/api/reviews", { method: "POST", body: formData });
+        const data = await response.json();
+        if(!response.ok) throw new Error(data.detail || "Review generation failed");
+
+        project.summaryFile = {
+            name: data.filename,
+            summary: data.summary,
+            model: data.model,
+            confidence: Number(data.confidence),
+            sourceTexts: (data.source_texts || []).map((source, index) => ({
+                id: String(source.id || index + 1),
+                filename: source.filename,
+                text: source.text,
+            })),
+        };
+        const version = addVersion(
+            project,
+            data.summary,
+            data.model,
+            Number(data.confidence),
+            project.initialPrompt || "",
+        );
+        activateVersion(project, version);
+        project.isReviewing = false;
+
+        if(project === activeProject) {
+            renderFileList(project);
             showSummary();
-            setReviewOverview(activeProject);
-            reviewTab.innerHTML = `
-                <div class="review-results">
-                    <div class="review-result-heading">
-                        <div>
-                            <p class="eyebrow">Review complete</p>
-                            <h3>${escapeHtml(activeProject.name)}</h3>
-                        </div>
-                        <div class="confidence-score">${escapeHtml(data.confidence)}%<span>Confidence</span></div>
-                    </div>
-                    <div class="summary-card">
-                        <h4>Generated summary</h4>
-                        <p>The project summary is available in the center panel and as <strong>Summary.md</strong> in the left project list.</p>
-                    </div>
-                    <div class="overview-section">
-                        <h4>Supporting evidence</h4>
-                        ${activeProject.files.map(file => `
-                            <div class="evidence-row">
-                                <i class="fa-regular ${fileIcon(file)}"></i>
-                                <div><strong>${escapeHtml(file.name)}</strong><span>${extensionOf(file).toUpperCase()} · ${formatBytes(file.size)}</span></div>
-                            </div>
-                        `).join("")}
-                    </div>
-                </div>
-            `;
+            renderReviewResults(project);
             reviewStatus.innerHTML = "<i></i> Review complete";
-            runButton.disabled = false;
-            runButton.innerHTML = '<i class="fa-solid fa-rotate-right"></i> Run review';
-            runWrapper.hidden = true;
-            hideLoadingOverlay();
-        })
-        .catch(error => {
-            hideLoadingOverlay();
+        }
+    } catch(error) {
+        project.isReviewing = false;
+        if(project === activeProject) {
             reviewStatus.innerHTML = "<i></i> Review failed";
             reviewTab.innerHTML = `
                 <div class="insights-empty">
@@ -1197,9 +1448,11 @@ runButton.addEventListener("click",() => {
                     <p>${escapeHtml(error.message)}</p>
                 </div>
             `;
-            runButton.disabled = false;
-            runButton.innerHTML = '<i class="fa-solid fa-rotate-right"></i> Run review';
-        });
+        }
+    } finally {
+        hideLoadingOverlay();
+        updateRunButton();
+    }
 });
 
 moreButton.addEventListener("click", toggleExportMenu);
@@ -1225,8 +1478,61 @@ modelPicker.addEventListener("click", () => {
     modelPicker.setAttribute("aria-expanded", String(!modelMenu.hidden));
 });
 
-modelMenu.querySelectorAll(".model-option:not(:disabled)").forEach(option => {
+function updateModelAvailability() {
+    modelMenu.querySelectorAll(".model-option").forEach(option => {
+        const installed = installedModels?.includes(option.dataset.model) || false;
+        const note = option.querySelector("small");
+        option.disabled = !installed;
+        option.setAttribute("aria-disabled", String(!installed));
+        note.textContent = !modelStatusLoaded
+            ? "Checking local model..."
+            : installed
+                ? "Installed · local"
+                : ollamaAvailable
+                    ? `Not installed · ollama pull ${option.dataset.model}`
+                    : "Ollama is unavailable";
+    });
+
+    if(!modelStatusLoaded) {
+        modelWarning.hidden = true;
+    } else if(!ollamaAvailable) {
+        modelWarning.textContent = "Ollama is unavailable. Start Ollama and run 'ollama pull llama3.2' to initialize Ollama 3.2.";
+        modelWarning.hidden = false;
+    } else if(!isSelectedModelReady()) {
+        modelWarning.textContent = `Ollama model '${selectedModelId}' is not initialized. Run 'ollama pull ${selectedModelId}' before reviewing.`;
+        modelWarning.hidden = false;
+    } else {
+        modelWarning.textContent = "";
+        modelWarning.hidden = true;
+    }
+
+    const followupButton = get("#summary-prompt")?.querySelector("button[type='submit']");
+    if(followupButton && !followupButton.classList.contains("is-loading")) {
+        followupButton.disabled = !isSelectedModelReady();
+    }
+    updateRunButton();
+}
+
+async function checkInstalledModels() {
+    try {
+        const response = await fetch("/api/models");
+        const data = await response.json();
+        if(!response.ok) throw new Error(data.detail || "Could not check Ollama models");
+        if(!Array.isArray(data.models)) throw new Error("Ollama returned an invalid model list");
+        installedModels = data.models;
+        ollamaAvailable = true;
+    } catch(error) {
+        installedModels = [];
+        ollamaAvailable = false;
+    }
+    modelStatusLoaded = true;
+    updateModelAvailability();
+}
+
+modelMenu.querySelectorAll(".model-option").forEach(option => {
     option.addEventListener("click", () => {
+        if(!installedModels?.includes(option.dataset.model)) return;
+        selectedModelId = option.dataset.model;
         selectedModel.textContent = option.dataset.modelLabel;
         modelMenu.querySelectorAll(".model-option").forEach(item => {
             const selected = item === option;
@@ -1235,8 +1541,11 @@ modelMenu.querySelectorAll(".model-option:not(:disabled)").forEach(option => {
         });
         modelMenu.hidden = true;
         modelPicker.setAttribute("aria-expanded", "false");
+        updateModelAvailability();
     });
 });
+
+checkInstalledModels();
 
 document.addEventListener("click", event => {
     if(!exportMenu.hidden && !exportMenu.contains(event.target) && event.target !== moreButton) {

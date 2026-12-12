@@ -28,17 +28,20 @@
                 </button>
                 <div class="model-menu" id="model-menu" role="menu" aria-label="Available models" hidden>
                     <p class="model-menu-heading">Available models</p>
-                    <button class="model-option selected" type="button" role="menuitemradio" aria-checked="true" data-model="llama3.2" data-model-label="Ollama 3.2">
-                        <span><strong>Ollama 3.2</strong><small>Current model</small></span>
+                    <button class="model-option selected" type="button" role="menuitemradio" aria-checked="true" data-model="llama3.2" data-model-label="Ollama 3.2" disabled>
+                        <span><strong>Ollama 3.2</strong><small>Local · no API key</small></span>
                         <i class="fa-solid fa-check" aria-hidden="true"></i>
                     </button>
-                    <button class="model-option" type="button" role="menuitemradio" aria-checked="false" disabled>
-                        <span><strong>Qwen 2.5</strong><small>Coming soon</small></span>
+                    <button class="model-option" type="button" role="menuitemradio" aria-checked="false" data-model="qwen2.5" data-model-label="Qwen 2.5" disabled>
+                        <span><strong>Qwen 2.5</strong><small>Local · no API key</small></span>
+                        <i class="fa-solid fa-check" aria-hidden="true"></i>
                     </button>
-                    <button class="model-option" type="button" role="menuitemradio" aria-checked="false" disabled>
-                        <span><strong>Gemma 2</strong><small>Coming soon</small></span>
+                    <button class="model-option" type="button" role="menuitemradio" aria-checked="false" data-model="gemma2" data-model-label="Gemma 2" disabled>
+                        <span><strong>Gemma 2</strong><small>Local · no API key</small></span>
+                        <i class="fa-solid fa-check" aria-hidden="true"></i>
                     </button>
                 </div>
+                <p class="model-warning" id="model-warning" role="status" aria-live="polite" hidden></p>
             </div>
             <button class="icon-button" id="settings" type="button" aria-label="Settings" aria-haspopup="dialog" aria-controls="settings-dialog"><i class="fa-solid fa-gear"></i></button>
         </nav>
@@ -55,10 +58,15 @@
                     <h1>My documents</h1>
                 </div>
             </div>
+            <button class="workspace-search-trigger" id="search-document-button" type="button" aria-haspopup="dialog" aria-controls="search-document-dialog">
+                <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                <span>Search Document</span>
+            </button>
             <div class="file-list" id="file-list">
                 <p class="empty-list">Uploaded documents will appear here.</p>
             </div>
             <div class="file-list-actions" id="file-list-actions" hidden>
+                <button class="add-files-button new-project-button" id="new-project-button" type="button"><i class="fa-solid fa-folder-plus"></i> New project</button>
                 <button class="add-files-button" id="add-files-button" type="button"><i class="fa-solid fa-plus"></i> Add files</button>
                 <button class="add-files-button" id="add-folder-button" type="button"><i class="fa-solid fa-folder-plus"></i> Add folder</button>
             </div>
@@ -89,8 +97,6 @@
                         <label class="primary-upload" for="document-upload">Choose documents</label>
                         <label class="secondary-upload" for="folder-upload">Choose folder</label>
                     </div>
-                    <input type="file" id="document-upload" accept=".pdf,.doc,.docx,.txt" multiple hidden>
-                    <input type="file" id="folder-upload" accept=".pdf,.doc,.docx,.txt" webkitdirectory directory multiple hidden>
                     <span class="upload-hint">PDF, DOC, DOCX, or TXT · 25 MB maximum</span>
                 </div>
             </div>
@@ -137,6 +143,44 @@
             </div>
         </aside>
     </main>
+
+    <input type="file" id="document-upload" accept=".pdf,.doc,.docx,.txt" multiple hidden>
+    <input type="file" id="folder-upload" accept=".pdf,.doc,.docx,.txt" webkitdirectory directory multiple hidden>
+    <input type="file" id="new-project-upload" accept=".pdf,.doc,.docx,.txt" multiple hidden>
+    <input type="file" id="new-project-folder-upload" accept=".pdf,.doc,.docx,.txt" webkitdirectory directory multiple hidden>
+
+    <dialog class="choice-dialog" id="new-project-dialog" aria-labelledby="new-project-title">
+        <div class="choice-dialog-content">
+            <header class="choice-dialog-heading">
+                <div>
+                    <p class="eyebrow">Workspace</p>
+                    <h2 id="new-project-title">Create a new project</h2>
+                </div>
+                <button class="settings-close" id="new-project-close" type="button" aria-label="Close dialog">
+                    <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                </button>
+            </header>
+            <p>Choose individual documents or select a folder to start a separate project.</p>
+            <div class="project-create-options">
+                <button class="add-files-button" id="choose-project-files" type="button"><i class="fa-solid fa-file-lines"></i> Choose files</button>
+                <button class="add-files-button" id="choose-project-folder" type="button"><i class="fa-solid fa-folder-open"></i> Choose folder</button>
+            </div>
+        </div>
+    </dialog>
+
+    <dialog class="search-dialog" id="search-document-dialog" aria-labelledby="search-document-title">
+        <div class="search-dialog-content">
+            <header class="search-dialog-heading">
+                <h2 id="search-document-title">Search documents</h2>
+                <button class="settings-close" id="search-document-close" type="button" aria-label="Close search">
+                    <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                </button>
+            </header>
+            <label class="visually-hidden" for="search-document-input">Search Document</label>
+            <input id="search-document-input" type="search" autocomplete="off" placeholder="Search documents...">
+            <div class="search-document-results" id="search-document-results" role="listbox" aria-label="Documents"></div>
+        </div>
+    </dialog>
 
     <dialog class="settings-dialog" id="settings-dialog" aria-labelledby="settings-title">
         <form class="settings-form" id="settings-form">

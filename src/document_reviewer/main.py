@@ -21,6 +21,7 @@ current_dir = Path(__file__).resolve().parent
 
 # initialize FastAPI app
 app = FastAPI(title="Document Reviewer", version="0.1.0")
+OLLAMA_MODELS = {"llama3.2", "qwen2.5", "gemma2"}
 
 # mount to endpoints for the different static files (css, js, assets)
 app.mount("/styles", StaticFiles(directory=(current_dir.parent / "styles")), name="static")
@@ -66,6 +67,32 @@ def extract_text(filename: str, content: bytes) -> str:
 
     return ""
 
+def validate_model(model: str) -> str:
+    if model not in OLLAMA_MODELS:
+        raise HTTPException(status_code=400, detail="Choose a supported model: llama3.2, qwen2.5, or gemma2")
+    return model
+
+# reports which local Ollama models are ready to use
+@app.get("/api/models")
+def list_models() -> dict[str, object]:
+    ollama_url = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
+    api_request = request.Request(f"{ollama_url}/api/tags", method="GET")
+    try:
+        with request.urlopen(api_request, timeout=5) as response:
+            result = json.loads(response.read().decode("utf-8"))
+    except (URLError, TimeoutError) as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Ollama is unavailable at {ollama_url}. Start Ollama and run 'ollama pull llama3.2' to initialize Ollama 3.2.",
+        ) from exc
+
+    installed = [
+        item.get("name", "").split(":")[0]
+        for item in result.get("models", [])
+        if isinstance(item, dict) and item.get("name")
+    ]
+    return {"models": installed}
+
 # reviews endpoint
 # simply extracts the files, combines them into a single prompt, sends it to the ollama model and returns the result
 @app.post("/api/reviews")
@@ -74,7 +101,9 @@ async def create_review(
     project_name: str = Form("Project"),
     initial_prompt: str = Form(""),
     user_context: str = Form(""),
+    model: str = Form("llama3.2"),
 ) -> dict[str, object]:
+    ollama_model = validate_model(model)
     document_parts: list[str] = []
     source_texts: list[dict[str, str]] = []
 
@@ -144,7 +173,6 @@ async def create_review(
         f"{combined_text}"
     )
     ollama_url = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
-    ollama_model = os.getenv("OLLAMA_MODEL", "llama3.2")
     payload = json.dumps({
         "model": ollama_model,
         "prompt": prompt,
@@ -163,7 +191,7 @@ async def create_review(
     except URLError as exc:
         raise HTTPException(
             status_code=502,
-            detail=f"Ollama is unavailable at {ollama_url}. Start Ollama and ensure model '{ollama_model}' is installed.",
+            detail=f"Ollama is unavailable or model '{ollama_model}' is not installed at {ollama_url}. Start Ollama and run 'ollama pull {ollama_model}'.",
         ) from exc
     except TimeoutError as exc:
         raise HTTPException(status_code=504, detail="The Ollama review timed out") from exc
@@ -198,9 +226,10 @@ async def follow_up_review(
     project_name: str = Form("Project"),
     source_catalog: str = Form(""),
     user_context: str = Form(""),
+    model: str = Form("llama3.2"),
 ) -> dict[str, str]:
+    ollama_model = validate_model(model)
     ollama_url = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
-    ollama_model = os.getenv("OLLAMA_MODEL", "llama3.2")
     follow_up_prompt = (
         f"You are continuing a document review. The workspace label is '{project_name}', an internal "
         "label only. Do not treat it as the company, person, place, or subject name. Use the actual "

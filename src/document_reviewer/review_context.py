@@ -13,9 +13,9 @@ MAX_USER_CONTEXT_BYTES = 4000
 # Sources list, so the raw line was showing up in the summary. this catches those too
 # (only if the line is just the label, so normal sentences mentioning confidence are left alone)
 CONFIDENCE_LINE = re.compile(
-    r"(?im)^[ \t]*[*_]*CONFIDENCE[_ ]SCORE[*_]*[ \t]*:[ \t]*[*_]*[ \t]*([^\r\n]*?)[ \t]*[*_]*[ \t]*\r?(?:\n|\Z)"
+    r"(?im)^[ \t]*(?:(?:#{1,6}|[-*+>])[ \t]+)?[*_`]*CONFIDENCE[_ ]SCORE[*_`]*[ \t]*:[ \t]*[*_`]*[ \t]*([^\r\n]*?)[ \t]*[*_`]*[ \t]*\r?(?:\n|\Z)"
 )
-CONFIDENCE_VALUE = re.compile(r"([0-9]{1,3})[ \t]*%?(?:[ \t]*/[ \t]*100)?")
+CONFIDENCE_VALUE = re.compile(r"([0-9]{1,3})[ \t]*%?(?:[ \t]*/[ \t]*100)?\.?")
 REVIEW_RULES = (
     "Write Summary.md in Markdown. Include an executive summary, key findings and evidence, "
     "uncertainties or missing information, and a concise conclusion. Bold the three to five strongest findings. "

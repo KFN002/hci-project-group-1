@@ -13,7 +13,8 @@ BUILTIN_MODELS = ("llama3.2", "qwen2.5", "gemma2")
 
 
 def positive_int(name: str, default: int) -> int:
-    value = int(os.getenv(name, str(default)))
+    raw = os.getenv(name)
+    value = int(raw.strip() if raw and raw.strip() else str(default))
     if value < 1:
         raise ValueError(f"{name} must be a positive integer")
     return value

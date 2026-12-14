@@ -19,6 +19,14 @@ class ParseReviewTests(unittest.TestCase):
             "CONFIDENCE_SCORE: 85%",
             "_CONFIDENCE_SCORE_: 85",
             "Confidence score: 85/100",
+            "`CONFIDENCE_SCORE`: 85%",
+            "`CONFIDENCE_SCORE: 85`",
+            "## CONFIDENCE_SCORE: 85",
+            "- CONFIDENCE_SCORE: 85",
+            "* CONFIDENCE_SCORE: 85",
+            "- **CONFIDENCE_SCORE:** 85/100.",
+            "> CONFIDENCE_SCORE: 85",
+            "CONFIDENCE_SCORE: 85.",
         ):
             with self.subTest(line=line):
                 self.assertEqual(parse_review(f"Summary text.\n\n{line}"), ("Summary text.", "85"))

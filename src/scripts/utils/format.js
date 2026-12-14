@@ -36,7 +36,8 @@ export function formatBytes(bytes) {
  * @returns {string} The file extension.
  */
 export function extensionOf(file) {
-    return file.name.split(".").pop().toLowerCase();
+    const dot = file.name.lastIndexOf(".");
+    return dot > 0 ? file.name.slice(dot + 1).toLowerCase() : "";
 }
 
 /** 
@@ -49,5 +50,7 @@ export function fileIcon(file) {
     if(extension === "pdf") return "fa-file-pdf";
     if(extension === "txt") return "fa-file-lines";
     if(extension === "doc" || extension === "docx") return "fa-file-word";
+    if(extension === "xlsx") return "fa-file-excel";
+    if(extension === "pptx") return "fa-file-powerpoint";
     return "fa-file";
 }

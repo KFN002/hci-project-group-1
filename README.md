@@ -2,6 +2,14 @@
 
 A Webapp that helps the user manually review any mistakes AIs could make during Document analysis.
 
+## Manage projects
+
+Choose **New project**, enter a name, and create an empty project or select its first files. Use **Add files** and **Add folder** to add sources later. **Search Document** finds files across the projects open in this browser session.
+
+Remove a file from its project or use **Delete project** to remove the whole workspace with its review history. Both actions are scoped to the app. A file change clears the active review and export so you can run a new review with the updated files. Earlier versions retain their original source evidence in history.
+
+The reviewer accepts TXT, PDF, DOCX, DOC, XLSX, and PPTX. Excel reviews use worksheet cells and available cached formula results. PowerPoint reviews use slide text and table cells. After running a review, open an Office file in the app to inspect the text extracted for review.
+
 ## Build & Run
 
 ### With Docker Compose

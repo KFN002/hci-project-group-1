@@ -54,10 +54,13 @@
             <div class="file-list" id="file-list">
                 <p class="empty-list">Uploaded documents will appear here.</p>
             </div>
-            <div class="file-list-actions" id="file-list-actions" hidden>
+            <div class="file-list-actions">
                 <button class="add-files-button new-project-button" id="new-project-button" type="button" aria-haspopup="dialog" aria-controls="new-project-dialog"><i class="fa-solid fa-folder-plus" aria-hidden="true"></i> New project</button>
-                <button class="add-files-button" id="add-files-button" type="button"><i class="fa-solid fa-plus"></i> Add files</button>
-                <button class="add-files-button" id="add-folder-button" type="button"><i class="fa-solid fa-folder-plus"></i> Add folder</button>
+                <div class="project-file-actions" id="file-list-actions" hidden>
+                    <button class="add-files-button" id="add-files-button" type="button"><i class="fa-solid fa-plus" aria-hidden="true"></i> Add files</button>
+                    <button class="add-files-button" id="add-folder-button" type="button"><i class="fa-solid fa-folder-plus" aria-hidden="true"></i> Add folder</button>
+                    <button class="add-files-button delete-project-button" id="delete-project-button" type="button" aria-haspopup="dialog" aria-controls="delete-workspace-dialog">Delete project</button>
+                </div>
             </div>
         </aside>
 
@@ -81,16 +84,16 @@
                 <div class="upload-state" id="upload-dropzone">
                     <div class="upload-state-icon"><i class="fa-regular fa-file-lines"></i></div>
                     <h2>Start your document review</h2>
-                    <p>Upload a PDF or document to view it here and generate AI-powered insights.</p>
+                    <p>Add documents, spreadsheets, or slides to generate a review.</p>
                     <div class="upload-actions">
                         <button class="primary-upload" type="button" data-upload-source="file">Choose documents</button>
                         <button class="secondary-upload" type="button" data-upload-source="folder">Choose folder</button>
                     </div>
-                    <span class="upload-hint" data-upload-hint>PDF, DOC, DOCX, or TXT</span>
+                    <span class="upload-hint" data-upload-hint>PDF, DOC, DOCX, TXT, XLSX, PPTX</span>
                 </div>
             </div>
-            <input type="file" id="document-upload" accept=".pdf,.doc,.docx,.txt" multiple hidden>
-            <input type="file" id="folder-upload" accept=".pdf,.doc,.docx,.txt" webkitdirectory directory multiple hidden>
+            <input type="file" id="document-upload" accept=".pdf,.doc,.docx,.txt,.xlsx,.pptx" multiple hidden>
+            <input type="file" id="folder-upload" accept=".pdf,.doc,.docx,.txt,.xlsx,.pptx" webkitdirectory directory multiple hidden>
         </section>
 
         <!-- insights panel -->
@@ -135,11 +138,8 @@
         </aside>
     </main>
 
-    <input type="file" id="new-project-upload" accept=".pdf,.doc,.docx,.txt" multiple hidden>
-    <input type="file" id="new-project-folder-upload" accept=".pdf,.doc,.docx,.txt" webkitdirectory directory multiple hidden>
-
     <dialog class="choice-dialog" id="new-project-dialog" aria-labelledby="new-project-title">
-        <div class="choice-dialog-content">
+        <form class="choice-dialog-content" id="new-project-form" novalidate>
             <header class="choice-dialog-heading">
                 <div>
                     <p class="eyebrow">Workspace</p>
@@ -149,12 +149,28 @@
                     <i class="fa-solid fa-xmark" aria-hidden="true"></i>
                 </button>
             </header>
-            <p>Choose individual documents or select a folder to start a separate project.</p>
+            <label for="project-name">Project name</label>
+            <input id="project-name" name="project-name" type="text" autocomplete="off" aria-describedby="project-name-error" required autofocus>
+            <p id="project-name-error" class="workspace-form-error" role="status" hidden></p>
             <div class="project-create-options">
-                <button class="add-files-button" id="choose-project-files" type="button"><i class="fa-solid fa-file-lines"></i> Choose files</button>
-                <button class="add-files-button" id="choose-project-folder" type="button"><i class="fa-solid fa-folder-open"></i> Choose folder</button>
+                <button class="settings-save" id="create-project" type="submit">Create project</button>
+                <button class="add-files-button" id="choose-project-files" type="submit" value="file"><i class="fa-solid fa-file-lines" aria-hidden="true"></i> Create with files</button>
+                <button class="add-files-button" id="choose-project-folder" type="submit" value="folder"><i class="fa-solid fa-folder-open" aria-hidden="true"></i> Create with a folder</button>
             </div>
-        </div>
+        </form>
+    </dialog>
+
+    <dialog class="choice-dialog" id="delete-workspace-dialog" aria-labelledby="delete-workspace-title" aria-describedby="delete-workspace-description">
+        <form class="choice-dialog-content" id="delete-workspace-form">
+            <header class="choice-dialog-heading">
+                <h2 id="delete-workspace-title"></h2>
+            </header>
+            <p id="delete-workspace-description"></p>
+            <div class="workspace-confirm-actions">
+                <button class="settings-cancel" id="delete-workspace-cancel" type="button" autofocus>Cancel</button>
+                <button class="workspace-danger-button" id="confirm-delete-workspace" type="submit"></button>
+            </div>
+        </form>
     </dialog>
 
     <dialog class="search-dialog" id="search-document-dialog" aria-labelledby="search-document-title">

@@ -1,9 +1,10 @@
 import json
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import closing
 from dataclasses import asdict, dataclass
 from io import SEEK_END
-from itertools import chain
+from itertools import chain, islice
 from pathlib import Path
 from typing import BinaryIO
 from zipfile import ZipFile
@@ -11,6 +12,12 @@ from zipfile import ZipFile
 from docx import Document
 from docx.text.paragraph import Paragraph
 from fastapi import HTTPException
+from openpyxl import load_workbook
+from openpyxl.utils import get_column_letter
+from pptx import Presentation
+from pptx.shapes.base import BaseShape
+from pptx.shapes.group import GroupShape
+from pptx.slide import Slide
 from pypdf import PdfReader
 
 
@@ -23,7 +30,14 @@ MAX_SOURCE_BYTES = 32 * 1024
 MAX_PDF_PAGES = 200
 MAX_OFFICE_PARTS = 4096
 MAX_OFFICE_BYTES = 64 * MIB
-SUPPORTED_EXTENSIONS = (".txt", ".pdf", ".docx", ".doc")
+MAX_XLSX_SHEETS = 32
+MAX_XLSX_ROWS = 10_000
+MAX_XLSX_COLUMNS = 128
+MAX_XLSX_CELLS = 100_000
+MAX_PPTX_SLIDES = 200
+MAX_PPTX_ITEMS = 20_000
+SUPPORTED_EXTENSIONS = (".txt", ".pdf", ".docx", ".doc", ".xlsx", ".pptx")
+OFFICE_EXTENSIONS = (".docx", ".xlsx", ".pptx")
 LEGACY_NO_TEXT = "[No extractable text found]"
 CONTROL_CHARACTERS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 CATALOG_HEADER = re.compile(r"^## Source \[([1-9][0-9]{0,5})\]: ([^\r\n]+)\r?$", re.MULTILINE)
@@ -70,6 +84,9 @@ def extract_source(source_id: str, filename: str, stream: BinaryIO) -> Source:
 
 
 def _extract_text(extension: str, stream: BinaryIO) -> tuple[str, bool]:
+    if extension in OFFICE_EXTENSIONS:
+        check_office_archive(extension, stream)
+
     if extension == ".txt":
         # A leading BOM is common in text files exported by Windows applications.
         data = stream.read(MAX_SOURCE_BYTES + 4)
@@ -85,11 +102,6 @@ def _extract_text(extension: str, stream: BinaryIO) -> tuple[str, bool]:
         )
         return text, truncated or page_count > MAX_PDF_PAGES
     if extension == ".docx":
-        with ZipFile(stream) as archive:
-            entries = archive.infolist()
-            if len(entries) > MAX_OFFICE_PARTS or sum(entry.file_size for entry in entries) > MAX_OFFICE_BYTES:
-                raise HTTPException(413, "The expanded DOCX exceeds the processing limit.")
-        stream.seek(0)
         document = Document(stream)
         blocks = (
             document.iter_inner_content() if hasattr(document, "iter_inner_content")
@@ -106,7 +118,115 @@ def _extract_text(extension: str, stream: BinaryIO) -> tuple[str, bool]:
         return collect_text(
             match.group().decode("ascii") for match in re.finditer(rb"[ -~]{20,}", stream.read())
         )
+    if extension == ".xlsx":
+        return extract_spreadsheet(stream)
+    if extension == ".pptx":
+        return extract_presentation(stream)
     raise HTTPException(415, f"Unsupported file type: {extension or 'no extension'}.")
+
+
+def check_office_archive(extension: str, stream: BinaryIO) -> None:
+    with ZipFile(stream) as archive:
+        entries = archive.infolist()
+        if len(entries) > MAX_OFFICE_PARTS or sum(entry.file_size for entry in entries) > MAX_OFFICE_BYTES:
+            raise HTTPException(413, f"The expanded {extension[1:].upper()} exceeds the processing limit.")
+    stream.seek(0)
+
+
+@dataclass
+class ExtractionBudget:
+    remaining: int
+    truncated: bool = False
+
+    def consume(self, count: int = 1) -> bool:
+        if count > self.remaining:
+            self.truncated = True
+            return False
+        self.remaining -= count
+        return True
+
+    def clean_value(self, text: str) -> str:
+        if len(text) > MAX_SOURCE_BYTES:
+            self.truncated = True
+            text = text[:MAX_SOURCE_BYTES]
+        return clean_text(text)
+
+
+def extract_spreadsheet(stream: BinaryIO) -> tuple[str, bool]:
+    # Read values saved in the workbook. Uncached formulas and external workbook links are skipped.
+    with closing(load_workbook(stream, read_only=True, data_only=True, keep_links=False)) as workbook:
+        worksheets = workbook.worksheets
+        budget = ExtractionBudget(MAX_XLSX_CELLS, len(worksheets) > MAX_XLSX_SHEETS)
+        with closing(spreadsheet_lines(worksheets[:MAX_XLSX_SHEETS], budget)) as lines:
+            text, truncated = collect_text(lines)
+    return text, truncated or budget.truncated
+
+
+def spreadsheet_lines(worksheets, budget: ExtractionBudget) -> Iterator[str]:
+    for sheet in worksheets:
+        # Some workbook producers write stale dimensions. Stream actual rows within our own limits.
+        sheet.reset_dimensions()
+        with closing(sheet.iter_rows(values_only=True)) as rows:
+            heading_written = False
+            for row_number, row in enumerate(rows, start=1):
+                if row_number > MAX_XLSX_ROWS:
+                    budget.truncated = True
+                    break
+                if len(row) > MAX_XLSX_COLUMNS:
+                    budget.truncated = True
+                # Read-only iteration pads up to the last cell in a row. Charge
+                # that work even when only the first columns are extracted.
+                if not budget.consume(max(1, len(row))):
+                    return
+                cells = row[:MAX_XLSX_COLUMNS]
+                for column, value in enumerate(cells, start=1):
+                    text = "" if value is None else budget.clean_value(str(value))
+                    if not text:
+                        continue
+                    if not heading_written:
+                        title = budget.clean_value(sheet.title).replace("\n", " ")
+                        yield f"Sheet: {title}"
+                        heading_written = True
+                    yield f"Row {row_number}, column {get_column_letter(column)}: {text}"
+
+
+def extract_presentation(stream: BinaryIO) -> tuple[str, bool]:
+    slides = Presentation(stream).slides
+    budget = ExtractionBudget(MAX_PPTX_ITEMS, len(slides) > MAX_PPTX_SLIDES)
+    text, truncated = collect_text(presentation_lines(islice(slides, MAX_PPTX_SLIDES), budget))
+    return text, truncated or budget.truncated
+
+
+def presentation_lines(slides: Iterable[Slide], budget: ExtractionBudget) -> Iterator[str]:
+    for slide_number, slide in enumerate(slides, start=1):
+        lines = slide_lines(slide.shapes, budget)
+        first_line = next(lines, None)
+        if first_line is not None:
+            yield f"Slide {slide_number}"
+            yield first_line
+            yield from lines
+
+
+def slide_lines(shapes: Iterable[BaseShape], budget: ExtractionBudget) -> Iterator[str]:
+    for shape in shapes:
+        if not budget.consume():
+            return
+        if isinstance(shape, GroupShape):
+            yield from slide_lines(shape.shapes, budget)
+        elif shape.has_text_frame:
+            for paragraph in shape.text_frame.paragraphs:
+                if not budget.consume():
+                    return
+                text = budget.clean_value(paragraph.text)
+                if text:
+                    yield text
+        elif shape.has_table:
+            for row_number, row in enumerate(shape.table.rows, start=1):
+                for column, cell in enumerate(row.cells, start=1):
+                    if not budget.consume():
+                        return
+                    if not cell.is_spanned and (text := budget.clean_value(cell.text)):
+                        yield f"Table row {row_number}, column {column}: {text}"
 
 
 def collect_text(parts: Iterable[str]) -> tuple[str, bool]:

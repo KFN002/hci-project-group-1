@@ -209,6 +209,6 @@ async def follow_up_review(
 
 def main() -> None:
     host = os.getenv("HOST", "127.0.0.1")
-    port = int(os.getenv("PORT", "8000"))
+    port = positive_int("PORT", 8000)
     reload = os.getenv("RELOAD", "true").lower() == "true"
     uvicorn.run("document_reviewer.main:app", host=host, port=port, reload=reload)

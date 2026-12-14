@@ -130,7 +130,9 @@ export function findSourcePassage(sourceText, quote) {
         .split(/\s+/)
         .map(word => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
         .join("\\s+");
-    const sourceMatch = source.match(new RegExp(`(?<![\\p{L}\\p{N}_])${quotePattern}(?![\\p{L}\\p{N}_])`, "u"));
+    const leadingBoundary = /^[\p{L}\p{N}_]/u.test(exact) ? "(?<![\\p{L}\\p{N}_])" : "";
+    const trailingBoundary = /[\p{L}\p{N}_]$/u.test(exact) ? "(?![\\p{L}\\p{N}_])" : "";
+    const sourceMatch = source.match(new RegExp(`${leadingBoundary}${quotePattern}${trailingBoundary}`, "u"));
     return sourceMatch ? { position: sourceMatch.index, match: sourceMatch[0] } : null;
 }
 
@@ -160,25 +162,68 @@ export function findSuggestedPassage(sourceText, hint) {
         : null;
 }
 
+const citationMarkerPattern = /\[(\d+)(?:\s*:\s*(?:"([^"]{1,600})"|“([^”]{1,600})”|'([^']{1,600})'|‘([^’]{1,600})’|«([^»]{1,600})»|([^\]]+))\s*)?\]/g;
+
+/**
+ * Extracts inline `[n]` and `[n: "quote"]` markers from text.
+ * @param {string} text text to scan
+ * @returns {{raw: string, number: string, quote: string, index: number}[]} parsed markers
+ */
+export function parseCitationMarkers(text) {
+    const value = String(text ?? "");
+    return Array.from(value.matchAll(citationMarkerPattern), match => {
+        const rawQuote = match[2] ?? match[3] ?? match[4] ?? match[5] ?? match[6] ?? match[7] ?? "";
+        const quote = rawQuote.trim().replace(/^(?:"|'|“|‘|«)([\s\S]*)(?:"|'|”|’|»)$/, "$1").trim();
+        return {
+            raw: match[0],
+            number: match[1],
+            quote,
+            index: match.index,
+        };
+    });
+}
+
+/**
+ * Extracts the surrounding claim sentence for a bare `[n]` citation without inline quote text.
+ * @param {string} blockText enclosing paragraph or list-item text
+ * @param {number} markerIndex character offset of the citation marker within blockText
+ * @returns {string} cleaned sentence text without citation brackets
+ */
+export function citationContextHint(blockText, markerIndex = 0) {
+    const text = String(blockText ?? "");
+    if(!text.trim()) return "";
+    const sentences = splitSentences(text);
+    const chosen = sentences.find(sentence =>
+        markerIndex >= sentence.index && markerIndex <= sentence.index + sentence.text.length,
+    ) || sentences.at(-1);
+    return (chosen ? chosen.text : text)
+        .replace(citationMarkerPattern, "")
+        .replace(/\s+([.,;:!?])/g, "$1")
+        .replace(/\s+/g, " ")
+        .trim();
+}
+
 /**
  * separates source notes from the summary
  * @param {string} markdown the full summary
  * @returns {{summary: string, references: Map<string, string>}} the summary and notes
  */
 export function extractCitationReferences(markdown) {
-    const lines = String(markdown || "").split("\n");
+    const lines = String(markdown || "").replace(/\r\n?/g, "\n").split("\n");
     const references = new Map();
     const referenceLines = new Set();
     let index = lines.length - 1;
+    let sawBullet = false;
 
     while(index >= 0) {
         if(!lines[index].trim()) {
             index -= 1;
             continue;
         }
-        const match = lines[index].match(/^\s*\[(\d+)\]\s*:?\s+(.+?)\s*$/);
+        const match = lines[index].match(/^\s*([-*+]\s+)?\[(\d+)\]\s*:?\s+(.+?)\s*$/);
         if(!match) break;
-        references.set(match[1], match[2].trim());
+        if(match[1]) sawBullet = true;
+        references.set(match[2], match[3].trim());
         referenceLines.add(index);
         index -= 1;
     }
@@ -186,8 +231,12 @@ export function extractCitationReferences(markdown) {
     if(referenceLines.size) {
         let precedingLine = index;
         while(precedingLine >= 0 && !lines[precedingLine].trim()) precedingLine -= 1;
-        if(precedingLine >= 0 && /^\s*(?:#{1,6}\s*)?(?:sources|references|citations)\s*:?\s*$/i.test(lines[precedingLine])) {
+        const hasHeading = precedingLine >= 0
+            && /^\s*(?:#{1,6}\s*)?[*_]*(?:sources|references|citations)[*_]*\s*:?\s*[*_]*\s*$/i.test(lines[precedingLine]);
+        if(hasHeading) {
             referenceLines.add(precedingLine);
+        } else if(sawBullet) {
+            return { summary: lines.join("\n").trimEnd(), references: new Map() };
         }
     }
 

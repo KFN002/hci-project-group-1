@@ -9,7 +9,13 @@ from .ollama import Ollama
 
 TEMPLATE_RESERVE_TOKENS = 128
 MAX_USER_CONTEXT_BYTES = 4000
-CONFIDENCE_LINE = re.compile(r"(?im)^[ \t]*CONFIDENCE_SCORE:[ \t]*([^\r\n]*)\Z")
+# llama3.2 kept writing stuff like "**CONFIDENCE_SCORE:** 85%" or putting it above the
+# Sources list, so the raw line was showing up in the summary. this catches those too
+# (only if the line is just the label, so normal sentences mentioning confidence are left alone)
+CONFIDENCE_LINE = re.compile(
+    r"(?im)^[ \t]*(?:(?:#{1,6}|[-*+>])[ \t]+)?[*_`]*CONFIDENCE[_ ]SCORE[*_`]*[ \t]*:[ \t]*[*_`]*[ \t]*([^\r\n]*?)[ \t]*[*_`]*[ \t]*\r?(?:\n|\Z)"
+)
+CONFIDENCE_VALUE = re.compile(r"([0-9]{1,3})[ \t]*%?(?:[ \t]*/[ \t]*100)?\.?")
 REVIEW_RULES = (
     "Write Summary.md in Markdown. Include an executive summary, key findings and evidence, "
     "uncertainties or missing information, and a concise conclusion. Bold the three to five strongest findings. "
@@ -149,13 +155,16 @@ def allocate_sources(
 
 
 def parse_review(text: str) -> tuple[str, str | None]:
-    match = CONFIDENCE_LINE.search(text)
-    if not match:
+    matches = list(CONFIDENCE_LINE.finditer(text))
+    if not matches:
         return text, None
-    score = match[1].strip()
-    summary = text[:match.start()].rstrip()
+    # if there's more than one, use the last one but strip all of them
+    score = matches[-1][1].strip()
+    summary = CONFIDENCE_LINE.sub("", text)
+    summary = re.sub(r"\n{3,}", "\n\n", summary).strip()
     if not summary:
         raise HTTPException(502, "Ollama returned an empty review.")
-    if re.fullmatch(r"[0-9]{1,3}", score) and int(score) <= 100:
-        return summary, str(int(score))
+    value = CONFIDENCE_VALUE.fullmatch(score)
+    if value and int(value[1]) <= 100:
+        return summary, str(int(value[1]))
     return summary, None

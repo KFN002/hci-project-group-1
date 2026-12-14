@@ -36,7 +36,9 @@ export function formatBytes(bytes) {
  * @returns {string} The file extension.
  */
 export function extensionOf(file) {
-    return file.name.split(".").pop().toLowerCase();
+    const base = String(file?.name ?? "").split(/[\\/]/).pop() || "";
+    const dot = base.lastIndexOf(".");
+    return dot > 0 && dot < base.length - 1 ? base.slice(dot + 1).toLowerCase() : "";
 }
 
 /** 
@@ -50,4 +52,23 @@ export function fileIcon(file) {
     if(extension === "txt") return "fa-file-lines";
     if(extension === "doc" || extension === "docx") return "fa-file-word";
     return "fa-file";
+}
+
+/**
+ * Decodes UTF-8 or UTF-16 (LE/BE) text file bytes cleanly for preview.
+ *
+ * @param {ArrayBuffer | Uint8Array} buffer Raw file bytes.
+ * @returns {string} Decoded text content.
+ */
+export function decodeTextBuffer(buffer) {
+    const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+    let encoding = "utf-8";
+    if (bytes.length >= 2) {
+        if (bytes[0] === 0xff && bytes[1] === 0xfe && (bytes.length < 4 || bytes[2] !== 0x00 || bytes[3] !== 0x00)) {
+            encoding = "utf-16le";
+        } else if (bytes[0] === 0xfe && bytes[1] === 0xff) {
+            encoding = "utf-16be";
+        }
+    }
+    return new TextDecoder(encoding).decode(bytes);
 }

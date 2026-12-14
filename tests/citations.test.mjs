@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-    findSourcePassage, findSuggestedPassage, lastSentenceBoundary, splitSentences,
+    citationContextHint, extractCitationReferences, findSourcePassage, findSuggestedPassage,
+    lastSentenceBoundary, parseCitationMarkers, splitSentences,
 } from "../src/scripts/utils/citations.js";
 
 test("a contradictory passage can be suggested but cannot verify the citation", () => {
@@ -23,6 +24,14 @@ test("a verified citation returns its original text and position", () => {
     assert.equal(findSourcePassage(source, "Revenue was 6.5 million."), null);
     assert.equal(findSourcePassage(source, "revenue was 6.25 million."), null);
     assert.equal(findSourcePassage("Wheat stock increased.", "eat stock increased."), null);
+    assert.deepEqual(
+        findSourcePassage("Revenue was 6.25 million.Results followed.", "Revenue was 6.25 million."),
+        { position: 0, match: "Revenue was 6.25 million." },
+    );
+    assert.deepEqual(
+        findSourcePassage("Total($6.25M) reported.", "($6.25M)"),
+        { position: 5, match: "($6.25M)" },
+    );
 });
 
 test("verification preserves original whitespace in the matched source", () => {
@@ -59,5 +68,45 @@ test("a possessive apostrophe leaves the next sentence boundary intact", () => {
     assert.deepEqual(
         splitSentences("The analysts' forecast was unchanged. They stayed cautious.").map(sentence => sentence.text.trim()),
         ["The analysts' forecast was unchanged.", "They stayed cautious."],
+    );
+});
+
+test("extractCitationReferences strips bulleted and bold-headed Sources lists without eating body bullets", () => {
+    const bulleted = "# Summary\nRevenue grew.\r\n\r\n## Sources\r\n- [1] report_2026.pdf\r\n* [2]: notes.txt\r\n";
+    const parsedBulleted = extractCitationReferences(bulleted);
+    assert.equal(parsedBulleted.summary, "# Summary\nRevenue grew.");
+    assert.deepEqual(Object.fromEntries(parsedBulleted.references), {
+        1: "report_2026.pdf",
+        2: "notes.txt",
+    });
+
+    const boldHeading = "Summary body.\n\n**Sources:**\n- [1] memo.docx";
+    assert.equal(extractCitationReferences(boldHeading).summary, "Summary body.");
+
+    const bodyBullet = "## Key Findings\n- [1] Revenue rose 12% in Q4.";
+    const preserved = extractCitationReferences(bodyBullet);
+    assert.equal(preserved.summary, bodyBullet);
+    assert.equal(preserved.references.size, 0);
+});
+
+test("parseCitationMarkers handles single quotes, nested brackets inside quotes, and bare markers", () => {
+    const text = `First [1: 'Operating costs decreased by 4.2%.'] and [2: "See Table [A] for 2026."] plus bare [1].`;
+    assert.deepEqual(parseCitationMarkers(text).map(({ number, quote }) => ({ number, quote })), [
+        { number: "1", quote: "Operating costs decreased by 4.2%." },
+        { number: "2", quote: "See Table [A] for 2026." },
+        { number: "1", quote: "" },
+    ]);
+});
+
+test("citationContextHint isolates the enclosing sentence for bare citations", () => {
+    const block = "Revenue reached 6.25 million in 2026 [1]. Operating costs decreased by 4.2% [2].";
+    const firstHint = citationContextHint(block, block.indexOf("[1]"));
+    const secondHint = citationContextHint(block, block.indexOf("[2]"));
+
+    assert.equal(firstHint, "Revenue reached 6.25 million in 2026.");
+    assert.equal(secondHint, "Operating costs decreased by 4.2%.");
+    assert.equal(
+        findSuggestedPassage("Intro. Revenue was 6.25 million in 2026. Operating costs decreased by 4.2%.", secondHint).match,
+        "Operating costs decreased by 4.2%.",
     );
 });

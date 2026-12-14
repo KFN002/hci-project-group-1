@@ -41,6 +41,8 @@ class Source:
 
 
 def utf8_prefix(text: str, size: int) -> str:
+    if size <= 0:
+        return ""
     return text.encode("utf-8", errors="replace")[:size].decode("utf-8", errors="ignore")
 
 
@@ -71,11 +73,19 @@ def extract_source(source_id: str, filename: str, stream: BinaryIO) -> Source:
 
 def _extract_text(extension: str, stream: BinaryIO) -> tuple[str, bool]:
     if extension == ".txt":
-        # A leading BOM is common in text files exported by Windows applications.
-        data = stream.read(MAX_SOURCE_BYTES + 4)
-        text = clean_text(data.decode("utf-8-sig", errors="replace"))
+        # Leading UTF-8 or UTF-16 BOMs are common in text files exported by Windows applications.
+        bom = stream.read(4)
+        stream.seek(0)
+        if bom.startswith((b"\xff\xfe", b"\xfe\xff")) and not bom.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
+            data = stream.read(MAX_SOURCE_BYTES * 2 + 4)
+            more = bool(stream.read(1))
+            text = clean_text(data.decode("utf-16", errors="replace"))
+        else:
+            data = stream.read(MAX_SOURCE_BYTES + 4)
+            more = bool(stream.read(1))
+            text = clean_text(data.decode("utf-8-sig", errors="replace"))
         prefix = utf8_prefix(text, MAX_SOURCE_BYTES)
-        return prefix, len(prefix) < len(text) or len(data) == MAX_SOURCE_BYTES + 4
+        return prefix, len(prefix) < len(text) or more
     if extension == ".pdf":
         reader = PdfReader(stream)
         page_count = len(reader.pages)

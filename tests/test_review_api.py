@@ -279,6 +279,32 @@ class ReviewApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["source_texts"][0]["text"], "The PDF has searchable text.")
         self.assertEqual(result["source_texts"][1]["text"], "Before the table.\nYear | 2026\nAfter the table.")
 
+    async def test_utf16_text_files_and_exact_bom_boundary_extract_cleanly(self):
+        utf16_le = "Revenue was 6.25 million.\r\nCosts fell 4.2%.".encode("utf-16-le")
+        utf16_be = "Credit rating stayed BBB+.".encode("utf-16-be")
+        padded_exact = b"\xef\xbb\xbf" + (b"a" * (32 * 1024)) + b"\n"
+
+        status, result = await post_form("/api/reviews", files=[
+            ("le.txt", b"\xff\xfe" + utf16_le),
+            ("be.txt", b"\xfe\xff" + utf16_be),
+            ("exact.txt", padded_exact),
+        ])
+
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result["source_texts"][0]["text"], "Revenue was 6.25 million.\nCosts fell 4.2%.")
+        self.assertEqual(result["source_texts"][1]["text"], "Credit rating stayed BBB+.")
+        self.assertFalse(result["source_texts"][2]["extraction_truncated"])
+        self.assertEqual(len(result["source_texts"][2]["text"]), 32 * 1024)
+
+    async def test_blank_optional_numeric_env_vars_fall_back_to_defaults(self):
+        with patch.dict(os.environ, {"OLLAMA_TIMEOUT": "   ", "OLLAMA_CONTEXT_WINDOW": ""}):
+            status, content = await request("/api/config")
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(content)["model"], "review-test:latest")
+        with patch.dict(os.environ, {"OLLAMA_TIMEOUT": "0"}):
+            with self.assertRaises(ValueError):
+                await request("/ready")
+
     async def test_provider_errors_have_clear_http_statuses(self):
         for payload in (b"invalid JSON", b'{"response": null}', b'{"response": " "}'):
             with self.subTest(payload=payload):

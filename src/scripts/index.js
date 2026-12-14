@@ -1,7 +1,9 @@
 import { get, q } from "./utils/elem.js";
-import { escapeHtml, formatBytes, extensionOf, fileIcon } from "./utils/format.js";
+import { decodeTextBuffer, escapeHtml, formatBytes, extensionOf, fileIcon } from "./utils/format.js";
 import { downloadTextFile, printSummaryPdf } from "./utils/export.js";
-import { extractCitationReferences, findSourcePassage, findSuggestedPassage } from "./utils/citations.js";
+import {
+    citationContextHint, extractCitationReferences, findSourcePassage, findSuggestedPassage, parseCitationMarkers,
+} from "./utils/citations.js";
 import {
     acceptedVersion, appendFiles, createProject, currentVersion, decideVersion, pendingVersion, recordVersion,
 } from "./utils/review-state.js";
@@ -184,6 +186,7 @@ function setReviewOverview(project) {
             <p class="review-ready"><i class="fa-solid fa-circle-check"></i> Ready to analyze</p>
         </div>
     `;
+    reviewTab.querySelector("#initial-prompt")?.addEventListener("input", saveInitialPrompt);
 }
 
 /**
@@ -267,6 +270,18 @@ function saveInitialPrompt() {
     if (input && activeProject) activeProject.initialPrompt = input.value.trim();
 }
 
+function syncActiveReviewTab() {
+    if (!activeProject) return;
+    const active = currentVersion(activeProject);
+    if (active) {
+        renderCoverage(active);
+    } else if (!reviewTab.querySelector(".review-overview")) {
+        setReviewOverview(activeProject);
+        const error = reviewErrors.get(activeProject);
+        if (error) showReviewError(error);
+    }
+}
+
 function selectProject(project) {
     if (project === activeProject) return;
     saveInitialPrompt();
@@ -328,6 +343,12 @@ searchButton.addEventListener("click", () => {
     searchInput.focus();
 });
 searchInput.addEventListener("input", () => renderDocumentSearch(searchInput.value));
+searchInput.addEventListener("keydown", event => {
+    if (event.key === "Enter") {
+        event.preventDefault();
+        searchResults.querySelector(".search-document-result")?.click();
+    }
+});
 get("#search-document-close").addEventListener("click", () => searchDialog.close());
 searchDialog.addEventListener("click", event => {
     if (event.target === searchDialog) searchDialog.close();
@@ -364,6 +385,7 @@ function renderFileList(project) {
         fileList.querySelectorAll(".file-row").forEach(row => row.classList.remove("active"));
         setBreadcrumbs(project.name);
         renderProjectOverview(project);
+        syncActiveReviewTab();
     });
 
     // render each file as a button in the file list
@@ -441,12 +463,13 @@ async function selectFile(index) {
     });
     setBreadcrumbs(activeProject.name, path);
     releasePreview();
+    syncActiveReviewTab();
 
     if (extensionOf(file) === "txt") {
         const generation = previewGeneration;
         documentViewer.textContent = "Reading document…";
         try {
-            const content = await file.text();
+            const content = decodeTextBuffer(await file.arrayBuffer());
             if (generation !== previewGeneration) return;
             documentViewer.innerHTML = `
                 <article class="text-preview">
@@ -501,6 +524,7 @@ function viewVersion(versionId) {
 }
 
 function renderVersion(version, viewingHistory) {
+    saveInitialPrompt();
     releasePreview();
     fileList.querySelectorAll(".file-row").forEach(row => row.classList.remove("active"));
     if (!viewingHistory) fileList.querySelector(".summary-row")?.classList.add("active");
@@ -540,7 +564,7 @@ function renderVersion(version, viewingHistory) {
             button.addEventListener("click", () => makeVersionDecision(version, button.dataset.decision));
         });
     }
-    prepareSummaryHighlights(version);
+    prepareSummaryHighlights(version, viewingHistory);
     renderCoverage(version);
     syncReviewControls();
 }
@@ -615,8 +639,13 @@ function renderCoverage(version) {
                     </div>
                 `).join("")}
             </div>
+            ${!currentVersion(activeProject) ? '<button type="button" class="show-coverage return-overview">Project overview</button>' : ""}
         </div>
     `;
+    reviewTab.querySelector(".return-overview")?.addEventListener("click", () => {
+        setReviewOverview(activeProject);
+        reviewTab.focus();
+    });
 }
 
 function citedInput(source, version) {
@@ -626,8 +655,12 @@ function citedInput(source, version) {
     return [...source.text].slice(0, coverage.included_characters).join("");
 }
 
-function prepareSummaryHighlights(version) {
+function prepareSummaryHighlights(version, viewingHistory = false) {
     const container = documentViewer.querySelector(".summary-markdown");
+    for (const link of container.querySelectorAll("a[href]")) {
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+    }
     const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT, {
         acceptNode(node) {
             return node.parentElement?.closest("code, pre, a")
@@ -639,14 +672,24 @@ function prepareSummaryHighlights(version) {
     while (walker.nextNode()) textNodes.push(walker.currentNode);
 
     for (const node of textNodes) {
-        const markers = node.textContent.matchAll(/\[(\d+)(?:\s*:\s*([^\]]+))?\]/g);
+        const markers = parseCitationMarkers(node.textContent);
+        if (!markers.length) continue;
+        const block = node.parentElement;
+        const blockText = block?.textContent || node.textContent;
+        let nodeStart = 0;
+        if (block) {
+            const blockWalker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+            while (blockWalker.nextNode() && blockWalker.currentNode !== node) {
+                nodeStart += blockWalker.currentNode.textContent.length;
+            }
+        }
         const fragment = document.createDocumentFragment();
         let offset = 0;
         for (const marker of markers) {
-            const [, number, rawQuote = ""] = marker;
+            const { number, quote, raw, index } = marker;
             const source = version.sourceTexts.find(item => item.id === number);
-            const quote = rawQuote.trim().replace(/^(?:"|“|‘)([\s\S]*)(?:"|”|’)$/, "$1");
             const location = source && findSourcePassage(citedInput(source, version), quote);
+            const hint = quote || citationContextHint(blockText, nodeStart + index) || `Citation [${number}]`;
             const citation = document.createElement("button");
             citation.type = "button";
             citation.className = "summary-highlight citation-marker";
@@ -654,10 +697,10 @@ function prepareSummaryHighlights(version) {
             citation.textContent = `[${number}]`;
             citation.setAttribute("aria-label", `Citation ${number}: ${location ? "quote matched" : "unverified"}`);
             citation.addEventListener("click", () => showHighlightDetails(
-                version, citation, quote || `Citation [${number}]`, source, location,
+                version, citation, hint, source, location, viewingHistory,
             ));
-            fragment.append(node.textContent.slice(offset, marker.index), citation);
-            offset = marker.index + marker[0].length;
+            fragment.append(node.textContent.slice(offset, index), citation);
+            offset = index + raw.length;
         }
         if (offset > 0) {
             fragment.append(node.textContent.slice(offset));
@@ -673,11 +716,13 @@ function prepareSummaryHighlights(version) {
         highlight.setAttribute("aria-label", `Find related source text: ${emphasis.textContent}`);
         emphasis.replaceWith(highlight);
         highlight.append(emphasis);
-        highlight.addEventListener("click", () => showHighlightDetails(version, highlight, emphasis.textContent));
+        highlight.addEventListener("click", () => showHighlightDetails(
+            version, highlight, emphasis.textContent, undefined, undefined, viewingHistory,
+        ));
     }
 }
 
-function showHighlightDetails(version, button, text, source, exactLocation) {
+function showHighlightDetails(version, button, text, source, exactLocation, viewingHistory = false) {
     let passage = exactLocation ? { source, ...exactLocation } : null;
     if (!passage) {
         const candidates = source ? [source] : version.sourceTexts;
@@ -709,26 +754,34 @@ function showHighlightDetails(version, button, text, source, exactLocation) {
         </div>
     `;
     selectTab("review");
-    reviewTab.querySelector(".highlight-citation")?.addEventListener("click", () => showSourceCitation(passage));
+    reviewTab.querySelector(".highlight-citation")?.addEventListener("click", () => showSourceCitation(
+        passage, version, viewingHistory,
+    ));
     reviewTab.querySelector(".show-coverage").addEventListener("click", () => {
         renderCoverage(version);
         reviewTab.focus();
     });
 }
 
-function showSourceCitation(passage) {
+function showSourceCitation(passage, version, viewingHistory = false) {
     releasePreview();
     const { source, position, match } = passage;
     const end = position + match.length;
+    const fileIndex = activeProject ? activeProject.files.findIndex(item => item.path === source.filename) : -1;
+    fileList.querySelectorAll(".file-row").forEach((row, rowIndex) => {
+        row.classList.toggle("active", rowIndex === fileIndex);
+    });
     setBreadcrumbs(activeProject.name, source.filename);
     documentViewer.innerHTML = `
         <article class="text-preview source-preview">
             <div class="preview-heading">
                 <div><p class="eyebrow">Source passage</p><h2>${escapeHtml(source.filename)}</h2></div>
+                ${version ? '<button type="button" class="show-coverage back-to-summary">Back to summary</button>' : ""}
             </div>
             <pre id="cited-source-content">${escapeHtml(source.text.slice(Math.max(0, position - 400), position))}<mark id="cited-source-match" tabindex="-1">${escapeHtml(match)}</mark>${escapeHtml(source.text.slice(end, end + 400))}</pre>
         </article>
     `;
+    documentViewer.querySelector(".back-to-summary")?.addEventListener("click", () => renderVersion(version, viewingHistory));
     get("#cited-source-match").focus();
 }
 
@@ -758,7 +811,11 @@ function syncReviewControls() {
     const available = isSelectedModelReady();
     runWrapper.hidden = Boolean(currentVersion(activeProject));
     runButton.disabled = !activeProject || Boolean(request) || !available;
-    runButton.textContent = request && !runWrapper.hidden ? "Reviewing…" : "Run review";
+    const busy = Boolean(request) && !runWrapper.hidden;
+    const runLabel = runButton.querySelector("span");
+    if (runLabel) runLabel.textContent = busy ? "Reviewing…" : "Run review";
+    else runButton.textContent = busy ? "Reviewing…" : "Run review";
+    runButton.querySelector("i")?.classList.toggle("is-spinning", busy);
     const submit = documentViewer.querySelector("#summary-prompt button[type='submit']");
     if (submit) {
         submit.disabled = Boolean(request) || !available;
@@ -835,11 +892,11 @@ function applyReviewResponse(project, result) {
 function showReviewError(error) {
     reviewStatus.textContent = error.status;
     const formError = get("#summary-prompt")?.querySelector(".prompt-error");
-    const element = formError || document.createElement("p");
+    const element = formError || reviewTab.querySelector(".prompt-error") || document.createElement("p");
     element.className = "prompt-error";
     element.textContent = error.message;
     element.hidden = false;
-    if (!formError) reviewTab.append(element);
+    if (!formError && !element.isConnected) reviewTab.append(element);
 }
 
 function reportReviewError(project, status, message) {

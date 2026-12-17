@@ -6,6 +6,7 @@ import {
 } from "./utils/citations.js";
 import {
     acceptedVersion, appendFiles, createProject, currentVersion, decideVersion, pendingVersion, recordVersion,
+    removeFile, removeProject, uniqueProjectName, validateProjectName,
 } from "./utils/review-state.js";
 import { applyTheme, getSavedContext, getSavedTheme, saveContext, saveTheme } from "./utils/settings.js";
 
@@ -14,8 +15,6 @@ const tabs = q(".tab", document, true);
 const tab_content = q(".tab-content", document, true);
 const documentUpload = get("#document-upload");
 const folderUpload = get("#folder-upload");
-const newProjectUpload = get("#new-project-upload");
-const newProjectFolderUpload = get("#new-project-folder-upload");
 const workspaceProjects = get("#workspace-projects");
 const fileList = get("#file-list");
 const documentViewer = q(".document-viewer");
@@ -34,7 +33,9 @@ const settingsDialog = get("#settings-dialog");
 const settingsForm = get("#settings-form");
 const settingsContext = get("#user-context");
 const themeChoices = q(".theme-option", settingsDialog, true);
-const acceptedExtensions = new Set(["pdf", "txt", "doc", "docx"]);
+const acceptedExtensions = new Set(["pdf", "doc", "docx", "txt", "xlsx", "pptx"]);
+const uploadLanding = get("#upload-dropzone").cloneNode(true);
+const emptyReview = reviewTab.innerHTML;
 let maxFileSize = 25 * 1024 * 1024;
 let maxUploadSize = Infinity;
 let maxFiles = Infinity;
@@ -42,6 +43,7 @@ const projects = [];
 const reviewRequests = new WeakMap();
 const reviewErrors = new WeakMap();
 let activeProject = null;
+let pendingDeletion = null;
 let previewUrl = null;
 let previewGeneration = 0;
 let workspaceGeneration = 0;
@@ -60,6 +62,12 @@ const addFilesButton = get("#add-files-button");
 const addFolderButton = get("#add-folder-button");
 const newProjectButton = get("#new-project-button");
 const newProjectDialog = get("#new-project-dialog");
+const newProjectForm = get("#new-project-form");
+const projectNameInput = get("#project-name");
+const projectNameError = get("#project-name-error");
+const deleteProjectButton = get("#delete-project-button");
+const deleteWorkspaceDialog = get("#delete-workspace-dialog");
+const confirmDeleteButton = get("#confirm-delete-workspace");
 const searchButton = get("#search-document-button");
 const searchDialog = get("#search-document-dialog");
 const searchInput = get("#search-document-input");
@@ -171,7 +179,7 @@ function setReviewOverview(project) {
                 <label class="initial-prompt-label" for="initial-prompt">Initial summary focus <span>Optional</span></label>
                 <textarea id="initial-prompt" rows="3" placeholder="Focus on risks, key calculations, or missing evidence...">${escapeHtml(project.initialPrompt || "")}</textarea>
             </div>
-            <div class="overview-section">
+            ${supported ? `<div class="overview-section">
                 <h4>Files included</h4>
                 <div class="review-file-list">
                     ${project.files.map(({ file, path }) => `
@@ -182,8 +190,8 @@ function setReviewOverview(project) {
                         </div>
                     `).join("")}
                 </div>
-            </div>
-            <p class="review-ready"><i class="fa-solid fa-circle-check"></i> Ready to analyze</p>
+            </div>` : ""}
+            <p class="review-ready">${readyStatus(project)}</p>
         </div>
     `;
     reviewTab.querySelector("#initial-prompt")?.addEventListener("input", saveInitialPrompt);
@@ -312,9 +320,99 @@ function renderActiveProject() {
     } else {
         reviewStatus.textContent = request?.status
             || (pendingVersion(activeProject) ? "Review ready for a decision"
-                : acceptedVersion(activeProject) ? "Version accepted" : "Ready for review");
+                : acceptedVersion(activeProject) ? "Version accepted" : readyStatus(activeProject));
     }
 }
+
+function readyStatus(project) {
+    return project.files.length ? "Ready for review" : "Add documents to review";
+}
+
+function registerProject(project) {
+    projects.push(project);
+    selectProject(project);
+}
+
+function invalidateReview(project) {
+    cancelReviewRequest(project);
+    reviewErrors.delete(project);
+}
+
+function requestDeletion(project, entry) {
+    if (!project) return;
+    pendingDeletion = { project, entry };
+    const action = entry ? "Remove file" : "Delete project";
+    get("#delete-workspace-title").textContent = action;
+    const description = entry
+        ? `Remove “${entry.path}” from “${project.name}”?${project.versions.length
+            ? " Earlier review versions retain their source excerpts in History." : ""}`
+        : `Delete “${project.name}”, its uploaded files, and its review history from this workspace?`;
+    get("#delete-workspace-description").textContent = description;
+    confirmDeleteButton.textContent = action;
+    deleteWorkspaceDialog.showModal();
+}
+
+function removeWorkspaceFile(project, entry) {
+    const index = project.files.indexOf(entry);
+    if (project === activeProject) saveInitialPrompt();
+    if (!removeFile(project, index)) return;
+    invalidateReview(project);
+    if (project !== activeProject) return;
+    workspaceGeneration += 1;
+    renderActiveProject();
+    reviewStatus.textContent = `File removed · ${readyStatus(project)}`;
+    const remaining = fileList.querySelectorAll(".remove-file-button");
+    const focusTarget = remaining[Math.min(index, remaining.length - 1)] || addFilesButton;
+    focusTarget.focus();
+}
+
+function deleteWorkspaceProject(project) {
+    const index = projects.indexOf(project);
+    if (!removeProject(projects, project)) return;
+    invalidateReview(project);
+    if (project !== activeProject) {
+        renderWorkspaceProjects();
+        return;
+    }
+
+    activeProject = null;
+    const next = projects[index] || projects.at(-1);
+    if (next) {
+        selectProject(next);
+        fileList.querySelector(".project-heading-button").focus();
+        return;
+    }
+
+    workspaceGeneration += 1;
+    releasePreview();
+    fileList.innerHTML = '<p class="empty-list">Uploaded documents will appear here.</p>';
+    fileListActions.hidden = true;
+    documentViewer.replaceChildren(uploadLanding.cloneNode(true));
+    updateUploadHint();
+    setBreadcrumbs("No document selected");
+    reviewTab.innerHTML = emptyReview;
+    renderHistory();
+    renderWorkspaceProjects();
+    selectTab("review");
+    syncReviewControls();
+    syncReviewOverlay();
+    reviewStatus.textContent = "Project deleted";
+    newProjectButton.focus();
+}
+
+deleteProjectButton.addEventListener("click", () => requestDeletion(activeProject));
+get("#delete-workspace-cancel").addEventListener("click", () => deleteWorkspaceDialog.close());
+deleteWorkspaceDialog.addEventListener("close", () => {
+    if (!deleteWorkspaceDialog.open) pendingDeletion = null;
+});
+get("#delete-workspace-form").addEventListener("submit", event => {
+    event.preventDefault();
+    const action = pendingDeletion;
+    deleteWorkspaceDialog.close();
+    if (!action) return;
+    if (action.entry) removeWorkspaceFile(action.project, action.entry);
+    else deleteWorkspaceProject(action.project);
+});
 
 function renderDocumentSearch(query = "") {
     const term = query.trim().toLocaleLowerCase();
@@ -390,7 +488,10 @@ function renderFileList(project) {
 
     // render each file as a button in the file list
     const projectFiles = fileList.querySelector(".project-files");
-    project.files.forEach(({ file, path }, index) => {
+    project.files.forEach((entry, index) => {
+        const { file, path } = entry;
+        const item = document.createElement("div");
+        item.className = "file-list-item";
         const button = document.createElement("button");
         button.type = "button";
         button.className = "file-row";
@@ -400,8 +501,21 @@ function renderFileList(project) {
             <span>${escapeHtml(path)}</span>
         `;
         button.addEventListener("click",() => selectFile(index));
-        projectFiles.appendChild(button);
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.className = "remove-file-button";
+        remove.setAttribute("aria-label", `Remove ${path}`);
+        remove.setAttribute("aria-haspopup", "dialog");
+        remove.setAttribute("aria-controls", deleteWorkspaceDialog.id);
+        remove.title = "Remove file";
+        remove.innerHTML = '<i class="fa-solid fa-xmark" aria-hidden="true"></i>';
+        remove.addEventListener("click", () => requestDeletion(project, entry));
+        item.append(button, remove);
+        projectFiles.append(item);
     });
+    if (!project.files.length) {
+        projectFiles.innerHTML = '<p class="empty-list">No files in this project.</p>';
+    }
 
     // add special button for Summary.md if it exists in the project
     if(currentVersion(project)) {
@@ -422,12 +536,12 @@ function renderProjectOverview(project) {
             <div class="project-overview-header">
                 <span class="project-overview-icon"><i class="fa-solid fa-folder-open"></i></span>
                 <div>
-                    <p class="eyebrow">${project.type === "folder" ? "Folder" : "Generated project"}</p>
+                    <p class="eyebrow">${project.type === "folder" ? "Folder" : "Project"}</p>
                     <h2>${escapeHtml(project.name)}</h2>
                     <p>${project.files.length} supported file${project.files.length === 1 ? "" : "s"} · ${formatBytes(totalSize)}</p>
                 </div>
             </div>
-            <div class="project-file-table">
+            ${project.files.length ? `<div class="project-file-table">
                 <div class="project-file-table-head">
                     <span>File name</span><span>Type</span><span>Size</span>
                 </div>
@@ -438,13 +552,23 @@ function renderProjectOverview(project) {
                         <span>${formatBytes(file.size)}</span>
                     </button>
                 `).join("")}
-            </div>
+            </div>` : `
+                <div class="project-empty">
+                    <p>Add documents to run a review.</p>
+                    <div class="upload-actions">
+                        <button class="primary-upload" type="button" data-upload-source="file">Choose documents</button>
+                        <button class="secondary-upload" type="button" data-upload-source="folder">Choose folder</button>
+                    </div>
+                    <span class="upload-hint" data-upload-hint></span>
+                </div>
+            `}
         </div>
     `;
 
     documentViewer.querySelectorAll(".project-file-row").forEach(row => {
         row.addEventListener("click",() => selectFile(Number(row.dataset.fileIndex)));
     });
+    updateUploadHint();
 }
 
 function releasePreview() {
@@ -457,6 +581,7 @@ async function selectFile(index) {
     const entry = activeProject?.files[index];
     if (!entry) return;
     const { file, path } = entry;
+    const extension = extensionOf(file);
 
     fileList.querySelectorAll(".file-row").forEach((row, rowIndex) => {
         row.classList.toggle("active", rowIndex === index);
@@ -465,7 +590,7 @@ async function selectFile(index) {
     releasePreview();
     syncActiveReviewTab();
 
-    if (extensionOf(file) === "txt") {
+    if (extension === "txt") {
         const generation = previewGeneration;
         documentViewer.textContent = "Reading document…";
         try {
@@ -487,7 +612,7 @@ async function selectFile(index) {
     }
 
     previewUrl = URL.createObjectURL(file);
-    if (extensionOf(file) === "pdf") {
+    if (extension === "pdf") {
         documentViewer.innerHTML = `
             <article class="pdf-preview">
                 <div class="preview-heading">
@@ -500,12 +625,28 @@ async function selectFile(index) {
         return;
     }
 
+    const review = activeProject.versions.findLast(version => version.corpusRevision === activeProject.corpusRevision);
+    const source = review?.sourceTexts.find(item => item.id === String(index + 1));
+    if (source?.text) {
+        documentViewer.innerHTML = `
+            <article class="text-preview">
+                <div class="preview-heading">
+                    <div><p class="eyebrow">${extension.toUpperCase()} extracted text</p><h2>${escapeHtml(path)}</h2></div>
+                    <a class="download-link" href="${previewUrl}" download="${escapeHtml(file.name)}">Download file</a>
+                </div>
+                ${source.extraction_truncated ? "<p>This preview shows the beginning of the extracted text.</p>" : ""}
+                <pre class="document-text-content">${escapeHtml(source.text)}</pre>
+            </article>
+        `;
+        return;
+    }
+
     documentViewer.innerHTML = `
         <article class="office-preview">
             <span class="office-icon"><i class="fa-regular ${fileIcon(file)}"></i></span>
-            <p class="eyebrow">${extensionOf(file).toUpperCase()} document</p>
+            <p class="eyebrow">${extension.toUpperCase()} document</p>
             <h2>${escapeHtml(path)}</h2>
-            <p>${formatBytes(file.size)} · Download this document to preview it.</p>
+            <p>${formatBytes(file.size)} · ${source ? "No readable text was extracted." : "Run a review to see the extracted text here."}</p>
             <a class="download-link" href="${previewUrl}" download="${escapeHtml(file.name)}">Download file</a>
         </article>
     `;
@@ -810,7 +951,7 @@ function syncReviewControls() {
     const request = reviewRequests.get(activeProject);
     const available = isSelectedModelReady();
     runWrapper.hidden = Boolean(currentVersion(activeProject));
-    runButton.disabled = !activeProject || Boolean(request) || !available;
+    runButton.disabled = !activeProject?.files.length || Boolean(request) || !available;
     const busy = Boolean(request) && !runWrapper.hidden;
     const runLabel = runButton.querySelector("span");
     if (runLabel) runLabel.textContent = busy ? "Reviewing…" : "Run review";
@@ -955,7 +1096,7 @@ function fileEntries(files) {
     return Array.from(files, file => ({ file, path: file.webkitRelativePath || file.name }));
 }
 
-function applySelection(entries, sourceType, newProject = false) {
+function applySelection(entries, sourceType) {
     if (!entries.length) return;
     const supported = entries.filter(({ file }) => isSupported(file) && file.size <= maxFileSize);
     if (!supported.length) {
@@ -963,8 +1104,8 @@ function applySelection(entries, sourceType, newProject = false) {
         return;
     }
 
-    const creating = newProject || !activeProject;
-    const project = creating ? createProject(uniqueProjectName(supported, sourceType), sourceType) : activeProject;
+    const creating = !activeProject;
+    const project = activeProject || createProject(uploadProjectName(supported, sourceType), sourceType);
     saveInitialPrompt();
     try {
         if (!appendFiles(project, supported, { maxFiles, maxUploadSize })) {
@@ -974,15 +1115,12 @@ function applySelection(entries, sourceType, newProject = false) {
     } catch (error) {
         reviewStatus.textContent = error.message;
         return;
-        }
+    }
 
     if (creating) {
-        project.id = String(projects.length + 1);
-        projects.push(project);
-        selectProject(project);
+        registerProject(project);
     } else {
-        cancelReviewRequest(project);
-        reviewErrors.delete(project);
+        invalidateReview(project);
         renderActiveProject();
     }
     const skipped = entries.length - supported.length;
@@ -991,15 +1129,11 @@ function applySelection(entries, sourceType, newProject = false) {
         : "Ready for review";
 }
 
-function uniqueProjectName(files, type) {
+function uploadProjectName(files, type) {
     const roots = new Set(files.filter(item => item.path.includes("/")).map(item => item.path.split("/")[0]));
     const folderName = roots.size === 1 ? [...roots][0] : "Selected folders";
     const base = type === "folder" ? folderName : `Project${projects.length + 1}`;
-    let name = base;
-    for (let suffix = 2; projects.some(project => project.name === name); suffix += 1) {
-        name = `${base} (${suffix})`;
-    }
-    return name;
+    return uniqueProjectName(base, projects);
 }
 
 function chooseFiles(input) {
@@ -1009,8 +1143,6 @@ function chooseFiles(input) {
 
 documentUpload.addEventListener("change", event => applySelection(fileEntries(event.target.files), "file"));
 folderUpload.addEventListener("change", event => applySelection(fileEntries(event.target.files), "folder"));
-newProjectUpload.addEventListener("change", event => applySelection(fileEntries(event.target.files), "file", true));
-newProjectFolderUpload.addEventListener("change", event => applySelection(fileEntries(event.target.files), "folder", true));
 addFilesButton.addEventListener("click", () => chooseFiles(documentUpload));
 addFolderButton.addEventListener("click", () => chooseFiles(folderUpload));
 documentViewer.addEventListener("click", event => {
@@ -1018,15 +1150,39 @@ documentViewer.addEventListener("click", event => {
     if (source) chooseFiles(source === "folder" ? folderUpload : documentUpload);
 });
 
-newProjectButton.addEventListener("click", () => newProjectDialog.showModal());
-get("#new-project-close").addEventListener("click", () => newProjectDialog.close());
-get("#choose-project-files").addEventListener("click", () => {
-    newProjectDialog.close();
-    chooseFiles(newProjectUpload);
+function clearProjectNameError() {
+    projectNameInput.removeAttribute("aria-invalid");
+    projectNameError.hidden = true;
+    projectNameError.textContent = "";
+}
+
+newProjectButton.addEventListener("click", () => {
+    newProjectForm.reset();
+    clearProjectNameError();
+    newProjectDialog.showModal();
+    projectNameInput.focus();
 });
-get("#choose-project-folder").addEventListener("click", () => {
+get("#new-project-close").addEventListener("click", () => newProjectDialog.close());
+projectNameInput.addEventListener("input", clearProjectNameError);
+newProjectForm.addEventListener("submit", event => {
+    event.preventDefault();
+    let name;
+    try {
+        name = validateProjectName(projectNameInput.value, projects);
+    } catch (error) {
+        projectNameInput.setAttribute("aria-invalid", "true");
+        projectNameError.textContent = error.message;
+        projectNameError.hidden = false;
+        projectNameInput.focus();
+        return;
+    }
+
+    const action = event.submitter?.value;
     newProjectDialog.close();
-    chooseFiles(newProjectFolderUpload);
+    registerProject(createProject(name, action === "folder" ? "folder" : "file"));
+    if (action === "folder") chooseFiles(folderUpload);
+    else if (action === "file") chooseFiles(documentUpload);
+    else documentViewer.querySelector("[data-upload-source='file']").focus();
 });
 
 async function readDroppedEntry(entry, parent = "") {
@@ -1081,7 +1237,7 @@ documentViewer.addEventListener("drop", async event => {
 
 runButton.addEventListener("click", async () => {
     const project = activeProject;
-    if (!project || reviewRequests.has(project) || currentVersion(project) || !isSelectedModelReady()) return;
+    if (!project?.files.length || reviewRequests.has(project) || currentVersion(project) || !isSelectedModelReady()) return;
     saveInitialPrompt();
     const prompt = project.initialPrompt;
     reviewTab.querySelector(".prompt-error")?.remove();
@@ -1303,7 +1459,7 @@ async function loadConfiguration() {
         maxFiles = config.max_files;
         acceptedExtensions.clear();
         config.supported_extensions.forEach(extension => acceptedExtensions.add(extension.slice(1)));
-        for (const input of [documentUpload, folderUpload, newProjectUpload, newProjectFolderUpload]) {
+        for (const input of [documentUpload, folderUpload]) {
             input.accept = config.supported_extensions.join(",");
         }
     } catch {

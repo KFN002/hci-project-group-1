@@ -15,6 +15,8 @@ class ParseReviewTests(unittest.TestCase):
     def test_markdown_decoration_and_percent_sign_are_accepted(self):
         for line in (
             "**CONFIDENCE_SCORE:** 85",
+            "**Confidence Score:** **85%**",
+            "- **CONFIDENCE_SCORE:** `85/100`",
             "**CONFIDENCE_SCORE: 85**",
             "CONFIDENCE_SCORE: 85%",
             "_CONFIDENCE_SCORE_: 85",

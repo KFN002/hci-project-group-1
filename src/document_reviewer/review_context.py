@@ -13,7 +13,7 @@ MAX_USER_CONTEXT_BYTES = 4000
 # Sources list, so the raw line was showing up in the summary. this catches those too
 # (only if the line is just the label, so normal sentences mentioning confidence are left alone)
 CONFIDENCE_LINE = re.compile(
-    r"(?im)^[ \t]*(?:(?:#{1,6}|[-*+>])[ \t]+)?[*_`]*CONFIDENCE[_ ]SCORE[*_`]*[ \t]*:[ \t]*[*_`]*[ \t]*([^\r\n]*?)[ \t]*[*_`]*[ \t]*\r?(?:\n|\Z)"
+    r"(?im)^[ \t]*(?:(?:#{1,6}|[-*+>])[ \t]+)?[*_`]*CONFIDENCE[_ ]SCORE[*_`]*[ \t]*:([^\r\n]*)\r?(?:\n|\Z)"
 )
 CONFIDENCE_VALUE = re.compile(r"([0-9]{1,3})[ \t]*%?(?:[ \t]*/[ \t]*100)?\.?")
 REVIEW_RULES = (
@@ -118,12 +118,17 @@ def allocate_sources(
     # Reserve headings dynamically while sharing the remaining bytes across all
     # available documents. Short docs return unused space to longer ones.
     headers: dict[int, str] = {}
+    reserved_text_bytes = 0
     for index, source in enumerate(sources):
         if source.text:
             header = source_header(source)
-            if byte_length(header) + 4 * (len(headers) + 1) <= budget:
+            header_bytes = byte_length(header)
+            # Allow for one UTF-8 character, capped at the entire source size.
+            minimum = min(4, byte_length(source.text))
+            if header_bytes + reserved_text_bytes + minimum <= budget:
                 headers[index] = header
-                budget -= byte_length(header)
+                budget -= header_bytes
+                reserved_text_bytes += minimum
 
     excerpts: dict[int, str] = {}
     by_length = sorted(headers, key=lambda index: byte_length(sources[index].text))
@@ -159,7 +164,7 @@ def parse_review(text: str) -> tuple[str, str | None]:
     if not matches:
         return text, None
     # if there's more than one, use the last one but strip all of them
-    score = matches[-1][1].strip()
+    score = matches[-1][1].strip(" \t*_`").strip()
     summary = CONFIDENCE_LINE.sub("", text)
     summary = re.sub(r"\n{3,}", "\n\n", summary).strip()
     if not summary:

@@ -307,6 +307,45 @@ class ReviewApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Make the result shorter.", self.generated[0]["prompt"])
         self.assertEqual([item["id"] for item in result["source_coverage"]], ["1", "2"])
 
+    async def test_follow_up_reserves_only_the_bytes_needed_for_short_sources(self):
+        with patch.dict(os.environ, {"OLLAMA_CONTEXT_WINDOW": "8192", "OLLAMA_MAX_OUTPUT_TOKENS": "1536"}):
+            status, result = await post_form("/api/reviews/followup", fields={
+                "summary": "Long draft. " * 600,
+                "prompt": "Check the evidence.",
+                "sources": json.dumps([
+                    {"id": "1", "filename": "answer.txt", "text": "Yes"},
+                    {"id": "2", "filename": "symbol.txt", "text": "☃"},
+                ]),
+            })
+        self.assertEqual(status, 200, result)
+        self.assertTrue(result["context_truncation"]["previous_summary"])
+        self.assertEqual([item["status"] for item in result["source_coverage"]], ["included", "included"])
+        self.assertIn("answer.txt\nYes", self.generated[0]["prompt"])
+        self.assertIn("symbol.txt\n☃", self.generated[0]["prompt"])
+
+    async def test_follow_up_rejects_duplicate_and_excess_catalog_sources(self):
+        for ids, expected in (((1, 1), 422), (range(1, 14), 413)):
+            with self.subTest(ids=ids):
+                catalog = "\n".join(f"## Source [{i}]: notes.txt\nNote {i}" for i in ids)
+                status, result = await post_form("/api/reviews/followup", fields={
+                    "summary": "Draft", "prompt": "Revise", "source_catalog": catalog,
+                })
+                self.assertEqual(status, expected, result)
+        self.provider.assert_not_called()
+
+    async def test_only_legacy_catalogs_treat_the_no_text_label_as_a_placeholder(self):
+        label = "[No extractable text found]"
+        for fields, expected in (
+            ({"source_catalog": f"## Source [1]: notes.txt\n{label}"}, "no_text"),
+            ({"sources": json.dumps([{"id": "1", "filename": "notes.txt", "text": label}])}, "included"),
+        ):
+            with self.subTest(expected=expected):
+                status, result = await post_form("/api/reviews/followup", fields={
+                    "summary": "Draft", "prompt": "Revise", **fields,
+                })
+                self.assertEqual(status, 200, result)
+                self.assertEqual(result["source_coverage"][0]["status"], expected)
+
     async def test_searchable_pdf_and_docx_keep_their_source_text(self):
         document = Document()
         document.add_paragraph("Before the table.")

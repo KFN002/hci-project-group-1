@@ -3,7 +3,7 @@ import re
 from collections.abc import Iterable, Iterator
 from contextlib import closing
 from dataclasses import asdict, dataclass
-from io import SEEK_END
+from io import SEEK_END, TextIOWrapper
 from itertools import chain, islice
 from pathlib import Path
 from typing import BinaryIO
@@ -90,19 +90,7 @@ def _extract_text(extension: str, stream: BinaryIO) -> tuple[str, bool]:
         check_office_archive(extension, stream)
 
     if extension == ".txt":
-        # Leading UTF-8 or UTF-16 BOMs are common in text files exported by Windows applications.
-        bom = stream.read(4)
-        stream.seek(0)
-        if bom.startswith((b"\xff\xfe", b"\xfe\xff")) and not bom.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
-            data = stream.read(MAX_SOURCE_BYTES * 2 + 4)
-            more = bool(stream.read(1))
-            text = clean_text(data.decode("utf-16", errors="replace"))
-        else:
-            data = stream.read(MAX_SOURCE_BYTES + 4)
-            more = bool(stream.read(1))
-            text = clean_text(data.decode("utf-8-sig", errors="replace"))
-        prefix = utf8_prefix(text, MAX_SOURCE_BYTES)
-        return prefix, len(prefix) < len(text) or more
+        return extract_plain_text(stream)
     if extension == ".pdf":
         reader = PdfReader(stream)
         page_count = len(reader.pages)
@@ -112,17 +100,7 @@ def _extract_text(extension: str, stream: BinaryIO) -> tuple[str, bool]:
         )
         return text, truncated or page_count > MAX_PDF_PAGES
     if extension == ".docx":
-        document = Document(stream)
-        blocks = (
-            document.iter_inner_content() if hasattr(document, "iter_inner_content")
-            else chain(document.paragraphs, document.tables)
-        )
-        return collect_text(
-            block.text if isinstance(block, Paragraph) else "\n".join(
-                " | ".join(cell.text for cell in row.cells) for row in block.rows
-            )
-            for block in blocks
-        )
+        return collect_text(word_lines(stream))
     if extension == ".doc":
         # Legacy binary Word support retains printable ASCII runs on a best-effort basis.
         return collect_text(
@@ -133,6 +111,49 @@ def _extract_text(extension: str, stream: BinaryIO) -> tuple[str, bool]:
     if extension == ".pptx":
         return extract_presentation(stream)
     raise HTTPException(415, f"Unsupported file type: {extension or 'no extension'}.")
+
+
+def extract_plain_text(stream: BinaryIO) -> tuple[str, bool]:
+    bom = stream.read(4)
+    stream.seek(0)
+    utf16 = bom.startswith((b"\xff\xfe", b"\xfe\xff")) and not bom.startswith(b"\xff\xfe\x00\x00")
+    # Decode and normalize CRLF before counting bytes. Keep at most one character
+    # per UTF-8 byte and check for meaningful content past any trailing whitespace.
+    reader = TextIOWrapper(stream, encoding="utf-16" if utf16 else "utf-8-sig", errors="replace")
+    text = ""
+    truncated = False
+    try:
+        while chunk := reader.read(MAX_SOURCE_BYTES):
+            chunk = CONTROL_CHARACTERS.sub(" ", chunk)
+            if not text:
+                chunk = chunk.lstrip()
+            remaining = MAX_SOURCE_BYTES - len(text)
+            text += chunk[:remaining]
+            if chunk[remaining:].strip():
+                truncated = True
+                break
+    finally:
+        reader.detach()  # The caller owns the upload stream.
+    text = text.rstrip()
+    prefix = utf8_prefix(text, MAX_SOURCE_BYTES)
+    return prefix.rstrip(), truncated or len(prefix) < len(text)
+
+
+def word_lines(stream: BinaryIO) -> Iterator[str]:
+    document = Document(stream)
+    blocks = (
+        document.iter_inner_content() if hasattr(document, "iter_inner_content")
+        else chain(document.paragraphs, document.tables)
+    )
+    for block in blocks:
+        if isinstance(block, Paragraph):
+            yield block.text
+            continue
+        for row in block.rows:
+            # A horizontal merge repeats the same cell object for each column it spans.
+            cells = [clean_text(cell.text) for cell in dict.fromkeys(row.cells)]
+            if any(cells):
+                yield " | ".join(cells)
 
 
 def check_office_archive(extension: str, stream: BinaryIO) -> None:
@@ -257,21 +278,25 @@ def collect_text(parts: Iterable[str]) -> tuple[str, bool]:
     return "".join(retained), False
 
 
+def catalog_entries(catalog: str) -> list[dict[str, str]]:
+    headers = list(islice(CATALOG_HEADER.finditer(catalog), MAX_FILES + 1))
+    if not headers:
+        return [{"id": "1", "filename": "Source catalog", "text": catalog}] if catalog.strip() else []
+    entries = []
+    for index, header in enumerate(headers):
+        end = headers[index + 1].start() if index + 1 < len(headers) else len(catalog)
+        entries.append({"id": header[1], "filename": header[2], "text": catalog[header.end():end].strip()})
+    return entries
+
+
 def followup_sources(sources_json: str, legacy_catalog: str) -> list[Source]:
-    if not sources_json:
-        headers = list(CATALOG_HEADER.finditer(legacy_catalog))
-        if not headers:
-            return [limit_source("1", "Source catalog", legacy_catalog)] if legacy_catalog.strip() else []
-        return [
-            limit_source(header[1], header[2], legacy_catalog[
-                header.end():headers[index + 1].start() if index + 1 < len(headers) else len(legacy_catalog)
-            ].strip())
-            for index, header in enumerate(headers[:MAX_FILES])
-        ]
-    try:
-        entries = json.loads(sources_json)
-    except (ValueError, RecursionError) as exc:
-        raise HTTPException(422, "Invalid follow-up sources.") from exc
+    if sources_json:
+        try:
+            entries = json.loads(sources_json)
+        except (ValueError, RecursionError) as exc:
+            raise HTTPException(422, "Invalid follow-up sources.") from exc
+    else:
+        entries = catalog_entries(legacy_catalog)
     if not isinstance(entries, list):
         raise HTTPException(422, "Follow-up sources must be a list.")
     if len(entries) > MAX_FILES:
@@ -290,13 +315,13 @@ def followup_sources(sources_json: str, legacy_catalog: str) -> list[Source]:
                 or not isinstance(text, str) or not isinstance(truncated, bool)):
             raise HTTPException(422, "Follow-up sources must contain unique numeric IDs, filenames and text.")
         seen.add(source_id)
+        if not sources_json and text == LEGACY_NO_TEXT:
+            text = ""
         sources.append(limit_source(source_id, filename, text, truncated))
     return sources
 
 
 def limit_source(source_id: str, filename: str, text: str, truncated: bool = False) -> Source:
-    if text == LEGACY_NO_TEXT:
-        text = ""
     try:
         encoded = text.encode("utf-8")
     except UnicodeError as exc:

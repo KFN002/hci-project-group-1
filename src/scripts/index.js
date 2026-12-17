@@ -194,7 +194,9 @@ function setReviewOverview(project) {
             <p class="review-ready">${readyStatus(project)}</p>
         </div>
     `;
-    reviewTab.querySelector("#initial-prompt")?.addEventListener("input", saveInitialPrompt);
+    reviewTab.querySelector("#initial-prompt").addEventListener("input", event => {
+        project.initialPrompt = event.currentTarget.value;
+    });
 }
 
 /**
@@ -273,11 +275,6 @@ function renderWorkspaceProjects() {
     }));
 }
 
-function saveInitialPrompt() {
-    const input = get("#initial-prompt");
-    if (input && activeProject) activeProject.initialPrompt = input.value.trim();
-}
-
 function syncActiveReviewTab() {
     if (!activeProject) return;
     const active = currentVersion(activeProject);
@@ -292,7 +289,6 @@ function syncActiveReviewTab() {
 
 function selectProject(project) {
     if (project === activeProject) return;
-    saveInitialPrompt();
     activeProject = project;
     workspaceGeneration += 1;
     setExportMenu(false);
@@ -354,7 +350,6 @@ function requestDeletion(project, entry) {
 
 function removeWorkspaceFile(project, entry) {
     const index = project.files.indexOf(entry);
-    if (project === activeProject) saveInitialPrompt();
     if (!removeFile(project, index)) return;
     invalidateReview(project);
     if (project !== activeProject) return;
@@ -665,12 +660,11 @@ function viewVersion(versionId) {
 }
 
 function renderVersion(version, viewingHistory) {
-    saveInitialPrompt();
     releasePreview();
     fileList.querySelectorAll(".file-row").forEach(row => row.classList.remove("active"));
     if (!viewingHistory) fileList.querySelector(".summary-row")?.classList.add("active");
     setBreadcrumbs(activeProject.name, "Summary.md", ...(viewingHistory ? [`Version ${version.number}`] : []));
-    const { summary } = extractCitationReferences(version.summary);
+    const { summary } = extractCitationReferences(version.summary, version.sourceTexts);
     documentViewer.innerHTML = `
         <article class="text-preview summary-preview">
             <div class="preview-heading">
@@ -815,7 +809,7 @@ function prepareSummaryHighlights(version, viewingHistory = false) {
     for (const node of textNodes) {
         const markers = parseCitationMarkers(node.textContent);
         if (!markers.length) continue;
-        const block = node.parentElement;
+        const block = node.parentElement.closest("p, li, td, th, blockquote") || node.parentElement;
         const blockText = block?.textContent || node.textContent;
         let nodeStart = 0;
         if (block) {
@@ -829,7 +823,7 @@ function prepareSummaryHighlights(version, viewingHistory = false) {
         for (const marker of markers) {
             const { number, quote, raw, index } = marker;
             const source = version.sourceTexts.find(item => item.id === number);
-            const location = source && findSourcePassage(citedInput(source, version), quote);
+            const location = source && findSourcePassage(source.text, quote, citedInput(source, version).length);
             const hint = quote || citationContextHint(blockText, nodeStart + index) || `Citation [${number}]`;
             const citation = document.createElement("button");
             citation.type = "button";
@@ -908,16 +902,17 @@ function showSourceCitation(passage, version, viewingHistory = false) {
     releasePreview();
     const { source, position, match } = passage;
     const end = position + match.length;
-    const fileIndex = activeProject ? activeProject.files.findIndex(item => item.path === source.filename) : -1;
-    fileList.querySelectorAll(".file-row").forEach((row, rowIndex) => {
-        row.classList.toggle("active", rowIndex === fileIndex);
+    const sameFiles = version.corpusRevision === activeProject.corpusRevision;
+    // Source IDs are one-based upload positions within a particular file set.
+    fileList.querySelectorAll(".file-row").forEach(row => {
+        row.classList.toggle("active", sameFiles && Number(row.dataset.fileIndex) + 1 === Number(source.id));
     });
     setBreadcrumbs(activeProject.name, source.filename);
     documentViewer.innerHTML = `
         <article class="text-preview source-preview">
             <div class="preview-heading">
-                <div><p class="eyebrow">Source passage</p><h2>${escapeHtml(source.filename)}</h2></div>
-                ${version ? '<button type="button" class="show-coverage back-to-summary">Back to summary</button>' : ""}
+                <div><p class="eyebrow">Source passage${sameFiles ? "" : " · Earlier file set"}</p><h2>${escapeHtml(source.filename)}</h2></div>
+                <button type="button" class="show-coverage back-to-summary">Back to summary</button>
             </div>
             <pre id="cited-source-content">${escapeHtml(source.text.slice(Math.max(0, position - 400), position))}<mark id="cited-source-match" tabindex="-1">${escapeHtml(match)}</mark>${escapeHtml(source.text.slice(end, end + 400))}</pre>
         </article>
@@ -1106,7 +1101,6 @@ function applySelection(entries, sourceType) {
 
     const creating = !activeProject;
     const project = activeProject || createProject(uploadProjectName(supported, sourceType), sourceType);
-    saveInitialPrompt();
     try {
         if (!appendFiles(project, supported, { maxFiles, maxUploadSize })) {
             if (!reviewRequests.has(project)) reviewStatus.textContent = "These files are already in the project";
@@ -1238,8 +1232,7 @@ documentViewer.addEventListener("drop", async event => {
 runButton.addEventListener("click", async () => {
     const project = activeProject;
     if (!project?.files.length || reviewRequests.has(project) || currentVersion(project) || !isSelectedModelReady()) return;
-    saveInitialPrompt();
-    const prompt = project.initialPrompt;
+    const prompt = project.initialPrompt.trim();
     reviewTab.querySelector(".prompt-error")?.remove();
     const formData = new FormData();
     formData.append("project_name", project.name);

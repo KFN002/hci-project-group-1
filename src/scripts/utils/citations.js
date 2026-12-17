@@ -120,20 +120,28 @@ export function lastSentenceBoundary(text) {
  * Finds a verbatim passage, allowing differences in whitespace.
  * @param {string} sourceText the original text
  * @param {string} quote the quoted passage
+ * @param {number} includedLength end of the model's excerpt in JavaScript string offsets
  * @returns {{position: number, match: string} | null} the passage location
  */
-export function findSourcePassage(sourceText, quote) {
+export function findSourcePassage(sourceText, quote, includedLength = Infinity) {
     const source = String(sourceText ?? "");
     const exact = String(quote ?? "").trim();
-    if(!exact || /^[A-Z][A-Z0-9]*(?:[-_][A-Z0-9]+)+$/.test(exact)) return null;
+    if(!exact || !includedLength || /^[A-Z][A-Z0-9]*(?:[-_][A-Z0-9]+)+$/.test(exact)) return null;
     const quotePattern = exact
         .split(/\s+/)
         .map(word => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
         .join("\\s+");
-    const leadingBoundary = /^[\p{L}\p{N}_]/u.test(exact) ? "(?<![\\p{L}\\p{N}_])" : "";
-    const trailingBoundary = /[\p{L}\p{N}_]$/u.test(exact) ? "(?![\\p{L}\\p{N}_])" : "";
+    let leadingBoundary = /^[\p{L}\p{N}_]/u.test(exact) ? "(?<![\\p{L}\\p{N}_])" : "";
+    let trailingBoundary = /[\p{L}\p{N}_]$/u.test(exact) ? "(?![\\p{L}\\p{N}_])" : "";
+    // Decimal and grouping separators are part of the number on either side.
+    if (/^\d/.test(exact)) leadingBoundary += "(?<!\\d[.,])";
+    if (/^[.,]\d/.test(exact)) leadingBoundary += "(?<!\\d)";
+    if (/\d$/.test(exact)) trailingBoundary += "(?![.,]\\d)";
+    if (/\d[.,]$/.test(exact)) trailingBoundary += "(?!\\d)";
     const sourceMatch = source.match(new RegExp(`${leadingBoundary}${quotePattern}${trailingBoundary}`, "u"));
-    return sourceMatch ? { position: sourceMatch.index, match: sourceMatch[0] } : null;
+    // Check boundaries against the full source even when the excerpt ends mid-number.
+    if (!sourceMatch || sourceMatch.index + sourceMatch[0].length > includedLength) return null;
+    return { position: sourceMatch.index, match: sourceMatch[0] };
 }
 
 export function findSuggestedPassage(sourceText, hint) {
@@ -193,9 +201,16 @@ export function citationContextHint(blockText, markerIndex = 0) {
     const text = String(blockText ?? "");
     if(!text.trim()) return "";
     const sentences = splitSentences(text);
-    const chosen = sentences.find(sentence =>
-        markerIndex >= sentence.index && markerIndex <= sentence.index + sentence.text.length,
-    ) || sentences.at(-1);
+    const index = sentences.findIndex(sentence =>
+        markerIndex >= sentence.index && markerIndex < sentence.index + sentence.text.length,
+    );
+    let chosen = sentences[index] || sentences.at(-1);
+    if (index > 0) {
+        const previous = sentences[index - 1];
+        const gap = text.slice(previous.index + previous.text.length, markerIndex);
+        // A trailing citation can sit just beyond the sentence's final period.
+        if (!gap.includes("\n") && !gap.replace(citationMarkerPattern, "").trim()) chosen = previous;
+    }
     return (chosen ? chosen.text : text)
         .replace(citationMarkerPattern, "")
         .replace(/\s+([.,;:!?])/g, "$1")
@@ -206,42 +221,39 @@ export function citationContextHint(blockText, markerIndex = 0) {
 /**
  * separates source notes from the summary
  * @param {string} markdown the full summary
+ * @param {{id: string, filename: string}[]} sources uploaded documents for this version
  * @returns {{summary: string, references: Map<string, string>}} the summary and notes
  */
-export function extractCitationReferences(markdown) {
+export function extractCitationReferences(markdown, sources = []) {
     const lines = String(markdown || "").replace(/\r\n?/g, "\n").split("\n");
     const references = new Map();
-    const referenceLines = new Set();
+    const candidates = [];
     let index = lines.length - 1;
-    let sawBullet = false;
 
     while(index >= 0) {
         if(!lines[index].trim()) {
             index -= 1;
             continue;
         }
-        const match = lines[index].match(/^\s*([-*+]\s+)?\[(\d+)\]\s*:?\s+(.+?)\s*$/);
+        const match = lines[index].match(/^\s*(?:[-*+]\s+)?\[(\d+)\]\s*:?\s+(.+?)\s*$/);
         if(!match) break;
-        if(match[1]) sawBullet = true;
-        references.set(match[2], match[3].trim());
-        referenceLines.add(index);
+        candidates.push({ index, id: match[1], filename: match[2].trim() });
         index -= 1;
     }
 
-    if(referenceLines.size) {
-        let precedingLine = index;
-        while(precedingLine >= 0 && !lines[precedingLine].trim()) precedingLine -= 1;
-        const hasHeading = precedingLine >= 0
-            && /^\s*(?:#{1,6}\s*)?[*_]*(?:sources|references|citations)[*_]*\s*:?\s*[*_]*\s*$/i.test(lines[precedingLine]);
-        if(hasHeading) {
-            referenceLines.add(precedingLine);
-        } else if(sawBullet) {
-            return { summary: lines.join("\n").trimEnd(), references: new Map() };
-        }
+    const hasHeading = index >= 0
+        && /^\s*(?:#{1,6}\s*)?[*_]*(?:sources|references|citations)[*_]*\s*:?\s*[*_]*\s*$/i.test(lines[index]);
+    let end = lines.length;
+    for (const candidate of candidates) {
+        // Without a heading, "[1] ..." may be a finding rather than a source note.
+        const { id, filename } = candidate;
+        if (!hasHeading && !sources.some(source => source.id === id && source.filename === filename)) break;
+        references.set(id, filename);
+        end = hasHeading ? index : candidate.index;
     }
 
     return {
-        summary: lines.filter((_, lineIndex) => !referenceLines.has(lineIndex)).join("\n").trimEnd(),
+        summary: lines.slice(0, end).join("\n").trimEnd(),
         references,
     };
 }

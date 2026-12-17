@@ -167,7 +167,9 @@ async def create_review(
             extract_source, str(index), uploaded.filename or "document", uploaded.file,
         ))
     if not any(source.text.strip() for source in sources):
-        raise HTTPException(422, "No document text could be extracted. Use readable text files or searchable PDFs.")
+        if any(source.extraction_truncated for source in sources):
+            raise HTTPException(422, "No document text could be extracted within the processing limits.")
+        raise HTTPException(422, "No document text could be extracted. Use documents that contain text or spreadsheet values.")
 
     context = build_context(ollama, sources, project_name, initial_prompt, user_context)
     output, output_truncated = await run_in_threadpool(ollama.generate, context.prompt)

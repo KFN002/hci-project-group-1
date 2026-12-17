@@ -1,6 +1,37 @@
-export function createProject(name, type) {
+let nextProjectId = 1;
+
+function normalizeName(name) {
+    return name.trim().normalize("NFC");
+}
+
+function hasProjectName(projects, name) {
+    const key = name.toLowerCase();
+    return projects.some(project => project.name.toLowerCase() === key);
+}
+
+export function validateProjectName(name, projects = []) {
+    const normalized = normalizeName(name);
+    if (!normalized) throw new RangeError("Enter a project name.");
+    if (hasProjectName(projects, normalized)) throw new RangeError("A project with this name already exists.");
+    return normalized;
+}
+
+export function uniqueProjectName(name, projects) {
+    const base = normalizeName(name) || "Project";
+    let available = base;
+    for (let suffix = 2; hasProjectName(projects, available); suffix += 1) {
+        available = `${base} (${suffix})`;
+    }
+    return available;
+}
+
+export function createProject(name, type = "file") {
+    const normalized = validateProjectName(name);
+    const id = String(nextProjectId);
+    nextProjectId += 1;
     return {
-        name,
+        id,
+        name: normalized,
         type,
         files: [],
         corpusRevision: 0,
@@ -9,6 +40,13 @@ export function createProject(name, type) {
         acceptedVersionId: null,
         pendingVersionId: null,
     };
+}
+
+export function removeProject(projects, project) {
+    const index = projects.indexOf(project);
+    if (index === -1) return false;
+    projects.splice(index, 1);
+    return true;
 }
 
 function entryKey({ file, path }) {
@@ -33,13 +71,23 @@ export function appendFiles(project, entries, { maxFiles = Infinity, maxUploadSi
         throw new RangeError(`The combined files exceed the ${maxUploadSize / (1024 * 1024)} MB upload limit.`);
     }
 
+    updateProjectFiles(project, files);
+    return true;
+}
+
+export function removeFile(project, index) {
+    if (!Number.isInteger(index) || index < 0 || index >= project.files.length) return false;
+    updateProjectFiles(project, project.files.filter((_, fileIndex) => index !== fileIndex));
+    return true;
+}
+
+function updateProjectFiles(project, files) {
     project.files = files;
     const pending = pendingVersion(project);
     if (pending) pending.status = "superseded";
     project.corpusRevision += 1;
     project.pendingVersionId = null;
     project.acceptedVersionId = null;
-    return true;
 }
 
 function versionForCorpus(project, id) {

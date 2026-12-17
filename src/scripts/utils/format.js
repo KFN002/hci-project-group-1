@@ -51,6 +51,8 @@ export function fileIcon(file) {
     if(extension === "pdf") return "fa-file-pdf";
     if(extension === "txt") return "fa-file-lines";
     if(extension === "doc" || extension === "docx") return "fa-file-word";
+    if(extension === "xlsx") return "fa-file-excel";
+    if(extension === "pptx") return "fa-file-powerpoint";
     return "fa-file";
 }
 

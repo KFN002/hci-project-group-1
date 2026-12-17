@@ -6,8 +6,13 @@ import unittest
 from threading import Event
 from urllib.error import HTTPError, URLError
 from unittest.mock import patch
+from xml.etree import ElementTree
+from zipfile import ZipFile
 
 from docx import Document
+from openpyxl import Workbook
+from pptx import Presentation
+from pptx.util import Inches
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
@@ -87,6 +92,52 @@ def searchable_pdf():
     result = io.BytesIO()
     writer.write(result)
     return result.getvalue()
+
+
+def office_bytes(document):
+    output = io.BytesIO()
+    document.save(output)
+    return output.getvalue()
+
+
+def report_spreadsheet():
+    workbook = Workbook()
+    budget = workbook.active
+    budget.title = "Budget"
+    budget["A1"] = "Annual spend"
+    budget["B3"] = "=20+22"
+    budget["C3"] = "=B3+1"
+    results = workbook.create_sheet("Results")
+    results["A2"] = 0
+    results["B2"] = False
+
+    # Save the value of one formula as Excel would. Leave the other formula uncached.
+    output = io.BytesIO()
+    cells = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    with ZipFile(io.BytesIO(office_bytes(workbook))) as original, ZipFile(output, "w") as archive:
+        for item in original.infolist():
+            contents = original.read(item)
+            if item.filename == "xl/worksheets/sheet1.xml":
+                root = ElementTree.fromstring(contents)
+                root.find(f".//{cells}c[@r='B3']/{cells}v").text = "42"
+                root.find(f"{cells}dimension").set("ref", "A1:A1")
+                contents = ElementTree.tostring(root)
+            archive.writestr(item, contents)
+    return output.getvalue()
+
+
+def report_presentation():
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    slide.shapes.add_textbox(Inches(1), Inches(1), Inches(2), Inches(1)).text = "Delivery milestones"
+    group = slide.shapes.add_group_shape()
+    group.shapes.add_textbox(Inches(1), Inches(2), Inches(2), Inches(1)).text = "Readiness report"
+    table = slide.shapes.add_table(1, 2, Inches(1), Inches(3), Inches(4), Inches(1)).table
+    table.cell(0, 0).text = "Phase"
+    table.cell(0, 1).text = "Pilot"
+    second = deck.slides.add_slide(deck.slide_layouts[6])
+    second.shapes.add_textbox(Inches(1), Inches(1), Inches(2), Inches(1)).text = "Review in March."
+    return office_bytes(deck)
 
 
 class ReviewApiTests(unittest.IsolatedAsyncioTestCase):
@@ -256,6 +307,45 @@ class ReviewApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Make the result shorter.", self.generated[0]["prompt"])
         self.assertEqual([item["id"] for item in result["source_coverage"]], ["1", "2"])
 
+    async def test_follow_up_reserves_only_the_bytes_needed_for_short_sources(self):
+        with patch.dict(os.environ, {"OLLAMA_CONTEXT_WINDOW": "8192", "OLLAMA_MAX_OUTPUT_TOKENS": "1536"}):
+            status, result = await post_form("/api/reviews/followup", fields={
+                "summary": "Long draft. " * 600,
+                "prompt": "Check the evidence.",
+                "sources": json.dumps([
+                    {"id": "1", "filename": "answer.txt", "text": "Yes"},
+                    {"id": "2", "filename": "symbol.txt", "text": "☃"},
+                ]),
+            })
+        self.assertEqual(status, 200, result)
+        self.assertTrue(result["context_truncation"]["previous_summary"])
+        self.assertEqual([item["status"] for item in result["source_coverage"]], ["included", "included"])
+        self.assertIn("answer.txt\nYes", self.generated[0]["prompt"])
+        self.assertIn("symbol.txt\n☃", self.generated[0]["prompt"])
+
+    async def test_follow_up_rejects_duplicate_and_excess_catalog_sources(self):
+        for ids, expected in (((1, 1), 422), (range(1, 14), 413)):
+            with self.subTest(ids=ids):
+                catalog = "\n".join(f"## Source [{i}]: notes.txt\nNote {i}" for i in ids)
+                status, result = await post_form("/api/reviews/followup", fields={
+                    "summary": "Draft", "prompt": "Revise", "source_catalog": catalog,
+                })
+                self.assertEqual(status, expected, result)
+        self.provider.assert_not_called()
+
+    async def test_only_legacy_catalogs_treat_the_no_text_label_as_a_placeholder(self):
+        label = "[No extractable text found]"
+        for fields, expected in (
+            ({"source_catalog": f"## Source [1]: notes.txt\n{label}"}, "no_text"),
+            ({"sources": json.dumps([{"id": "1", "filename": "notes.txt", "text": label}])}, "included"),
+        ):
+            with self.subTest(expected=expected):
+                status, result = await post_form("/api/reviews/followup", fields={
+                    "summary": "Draft", "prompt": "Revise", **fields,
+                })
+                self.assertEqual(status, 200, result)
+                self.assertEqual(result["source_coverage"][0]["status"], expected)
+
     async def test_searchable_pdf_and_docx_keep_their_source_text(self):
         document = Document()
         document.add_paragraph("Before the table.")
@@ -278,6 +368,88 @@ class ReviewApiTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(result["source_texts"][0]["text"], "The PDF has searchable text.")
         self.assertEqual(result["source_texts"][1]["text"], "Before the table.\nYear | 2026\nAfter the table.")
+
+    async def test_review_extracts_spreadsheet_and_presentation_in_order(self):
+        config_status, config = await request("/api/config")
+        self.assertEqual(config_status, 200)
+        extensions = json.loads(config)["supported_extensions"]
+        self.assertIn(".xlsx", extensions)
+        self.assertIn(".pptx", extensions)
+
+        status, result = await post_form("/api/reviews", files=[
+            ("finance/report.XLSX", report_spreadsheet()),
+            ("planning/report.pptx", report_presentation()),
+        ])
+        self.assertEqual(status, 200, result)
+        spreadsheet, presentation = result["source_texts"]
+        self.assertEqual((spreadsheet["id"], spreadsheet["filename"]), ("1", "finance/report.XLSX"))
+        self.assertEqual(spreadsheet["text"], (
+            "Sheet: Budget\nRow 1, column A: Annual spend\nRow 3, column B: 42\n"
+            "Sheet: Results\nRow 2, column A: 0\nRow 2, column B: False"
+        ))
+        self.assertEqual((presentation["id"], presentation["filename"]), ("2", "planning/report.pptx"))
+        self.assertEqual(presentation["text"], (
+            "Slide 1\nDelivery milestones\nReadiness report\n"
+            "Table row 1, column 1: Phase\nTable row 1, column 2: Pilot\n"
+            "Slide 2\nReview in March."
+        ))
+        self.assertEqual([source["status"] for source in result["source_coverage"]], ["included", "included"])
+        self.assertIn(spreadsheet["text"], self.generated[0]["prompt"])
+        self.assertIn(presentation["text"], self.generated[0]["prompt"])
+
+    async def test_empty_office_sources_do_not_gain_evidence_from_headings(self):
+        workbook = Workbook()
+        workbook.active.title = "Named but empty"
+        workbook.active["A1"] = "=2+3"
+        deck = Presentation()
+        deck.slides.add_slide(deck.slide_layouts[6])
+        files = [("empty.xlsx", office_bytes(workbook)), ("blank.pptx", office_bytes(deck))]
+
+        status, result = await post_form("/api/reviews", files=files)
+        self.assertEqual(status, 422, result)
+        self.provider.assert_not_called()
+
+        status, result = await post_form("/api/reviews", files=[*files, ("notes.txt", b"Readable note.")])
+        self.assertEqual(status, 200, result)
+        self.assertEqual([source["text"] for source in result["source_texts"]], ["", "", "Readable note."])
+        self.assertEqual([source["status"] for source in result["source_coverage"]], ["no_text", "no_text", "included"])
+
+    async def test_office_archive_limits_and_corrupt_files_are_rejected(self):
+        for filename, fixture in (("report.xlsx", report_spreadsheet), ("report.pptx", report_presentation)):
+            with self.subTest(filename=filename):
+                status, result = await post_form("/api/reviews", files=[(filename, b"Corrupt document")])
+                self.assertEqual(status, 422, result)
+                with patch("document_reviewer.documents.MAX_OFFICE_PARTS", 1):
+                    status, result = await post_form("/api/reviews", files=[(filename, fixture())])
+                self.assertEqual(status, 413, result)
+        self.provider.assert_not_called()
+
+    async def test_reports_office_extraction_limits_in_source_coverage(self):
+        with patch("document_reviewer.documents.MAX_XLSX_ROWS", 2), patch("document_reviewer.documents.MAX_PPTX_SLIDES", 1):
+            status, result = await post_form("/api/reviews", files=[
+                ("report.xlsx", report_spreadsheet()),
+                ("report.pptx", report_presentation()),
+            ])
+        self.assertEqual(status, 200, result)
+        self.assertEqual([source["extraction_truncated"] for source in result["source_texts"]], [True, True])
+        self.assertEqual([source["status"] for source in result["source_coverage"]], ["partial", "partial"])
+        self.assertIn("Annual spend", self.generated[0]["prompt"])
+        self.assertNotIn("Row 3, column B: 42", self.generated[0]["prompt"])
+        self.assertIn("Delivery milestones", self.generated[0]["prompt"])
+        self.assertNotIn("Review in March.", self.generated[0]["prompt"])
+
+    async def test_excel_scan_budget_counts_sparse_row_width(self):
+        workbook = Workbook()
+        workbook.active["A2"] = "Early indicator"
+        workbook.active["XFD2"] = "Distant column"
+        workbook.active["A3"] = "Following row"
+
+        with patch("document_reviewer.documents.MAX_XLSX_CELLS", 16_385):
+            status, result = await post_form("/api/reviews", files=[("wide.xlsx", office_bytes(workbook))])
+
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result["source_texts"][0]["text"], "Sheet: Sheet\nRow 2, column A: Early indicator")
+        self.assertEqual(result["source_coverage"][0]["status"], "partial")
 
     async def test_utf16_text_files_and_exact_bom_boundary_extract_cleanly(self):
         utf16_le = "Revenue was 6.25 million.\r\nCosts fell 4.2%.".encode("utf-16-le")

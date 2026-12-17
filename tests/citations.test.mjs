@@ -34,6 +34,25 @@ test("a verified citation returns its original text and position", () => {
     );
 });
 
+test("verification cannot cut a number at a decimal or thousands separator", () => {
+    const source = "Rate fell to 4.25%. Profit was 1,000.50.";
+    for (const quote of ["Rate fell to 4", "Rate fell to 4.", "25%.", ".25%", "Profit was 1", "000.50"]) {
+        assert.equal(findSourcePassage(source, quote), null, quote);
+    }
+    assert.equal(findSourcePassage(source, "1,000.50").match, "1,000.50");
+    const later = source + " Rate fell to 4.";
+    assert.equal(findSourcePassage(later, "Rate fell to 4.").position, source.length + 1);
+});
+
+test("the end of a model excerpt cannot create a new word or numeric boundary", () => {
+    const source = "Total: 4.25 units.";
+    assert.equal(findSourcePassage(source, "Total: 4", 8), null);
+    assert.equal(findSourcePassage(source, "Total: 4.25", 8), null);
+    assert.equal(findSourcePassage(source, "Total: 4.25", 11).match, "Total: 4.25");
+    assert.equal(findSourcePassage(source, "units", 11), null);
+    assert.equal(findSourcePassage(source, "Total", 0), null);
+});
+
 test("verification preserves original whitespace in the matched source", () => {
     const source = "Report:\nRevenue was\n6.25 million.";
     assert.deepEqual(findSourcePassage(source, "Revenue was 6.25 million."), {
@@ -89,6 +108,15 @@ test("extractCitationReferences strips bulleted and bold-headed Sources lists wi
     assert.equal(preserved.references.size, 0);
 });
 
+test("unheaded findings that begin with citations stay in the summary", () => {
+    const body = "## Findings\n[1] Profit rose.\n[2] Costs fell.";
+    assert.equal(extractCitationReferences(body).summary, body);
+    const sources = [{ id: "1", filename: "reports/Q4 figures.xlsx" }];
+    const parsed = extractCitationReferences(body + "\n\n[1] reports/Q4 figures.xlsx", sources);
+    assert.equal(parsed.summary, body);
+    assert.deepEqual(Object.fromEntries(parsed.references), { 1: "reports/Q4 figures.xlsx" });
+});
+
 test("parseCitationMarkers handles single quotes, nested brackets inside quotes, and bare markers", () => {
     const text = `First [1: 'Operating costs decreased by 4.2%.'] and [2: "See Table [A] for 2026."] plus bare [1].`;
     assert.deepEqual(parseCitationMarkers(text).map(({ number, quote }) => ({ number, quote })), [
@@ -96,6 +124,16 @@ test("parseCitationMarkers handles single quotes, nested brackets inside quotes,
         { number: "2", quote: "See Table [A] for 2026." },
         { number: "1", quote: "" },
     ]);
+});
+
+test("bare citations after punctuation refer to the preceding claim on the same line", () => {
+    const block = "Profit rose. [1] [2] Costs fell. [3]\n[4] Tax stayed flat.";
+    for (const marker of ["[1]", "[2]"]) {
+        assert.equal(citationContextHint(block, block.indexOf(marker)), "Profit rose.");
+    }
+    assert.equal(citationContextHint(block, block.indexOf("[3]")), "Costs fell.");
+    assert.equal(citationContextHint(block, block.indexOf("[4]")), "Tax stayed flat.");
+    assert.equal(citationContextHint("Profit rose. [1]", 13), "Profit rose.");
 });
 
 test("citationContextHint isolates the enclosing sentence for bare citations", () => {

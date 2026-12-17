@@ -293,6 +293,10 @@ h1, .insights-heading h2 {
     padding: 24px;
 }
 
+.choice-dialog {
+    overflow-y: auto;
+}
+
 .choice-dialog-heading,
 .search-dialog-heading {
     display: flex;
@@ -312,12 +316,60 @@ h1, .insights-heading h2 {
     margin: 12px 0 18px;
     color: var(--muted);
     font-size: 12px;
+    overflow-wrap: anywhere;
+}
+
+.choice-dialog-content label {
+    display: block;
+    margin: 18px 0 5px;
+}
+
+#project-name {
+    width: 100%;
+    padding: 8px 10px;
+    border: 1px solid var(--border-strong);
+    border-radius: 6px;
+    background: var(--surface-raised);
+    color: var(--color);
+    font: inherit;
+}
+
+#project-name[aria-invalid="true"],
+.workspace-danger-button {
+    border-color: var(--error-border);
+}
+
+.choice-dialog-content > .workspace-form-error {
+    margin: 6px 0 0;
+    color: var(--error);
 }
 
 .project-create-options {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 10px;
+    margin-top: 16px;
+}
+
+#create-project {
+    min-height: 34px;
+    grid-column: 1 / -1;
+}
+
+.workspace-confirm-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
+.workspace-danger-button {
+    min-height: 34px;
+    padding: 8px 13px;
+    border: 1px solid var(--error-border);
+    border-radius: 6px;
+    background: var(--surface-raised);
+    color: var(--error);
+    font-weight: 700;
 }
 
 .search-dialog-content {
@@ -931,19 +983,25 @@ h1, .insights-heading h2 {
     color: var(--primary);
 }
 
-.file-list-actions {
+.file-list-actions,
+.project-file-actions {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 6px;
+}
+
+.file-list-actions {
     margin-top: auto;
     padding-top: 12px;
 }
 
-.new-project-button {
+.new-project-button,
+.project-file-actions,
+.delete-project-button {
     grid-column: 1 / -1;
 }
 
-.file-list-actions[hidden] {
+.project-file-actions[hidden] {
     display: none;
 }
 
@@ -971,6 +1029,12 @@ h1, .insights-heading h2 {
 .add-files-button:hover {
     border-color: var(--primary);
     color: var(--primary);
+}
+
+.delete-project-button:hover,
+.delete-project-button:focus-visible {
+    color: var(--error);
+    border-color: var(--error-border);
 }
 
 .add-files-button:disabled {
@@ -1061,6 +1125,25 @@ h1, .insights-heading h2 {
     color: var(--primary);
 }
 
+.file-list-item {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 32px;
+    gap: 3px;
+}
+
+.remove-file-button {
+    min-height: 32px;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-body);
+}
+
+.remove-file-button:hover,
+.remove-file-button:focus-visible {
+    background: var(--surface-raised);
+    color: var(--error);
+}
+
 .file-row {
     display: flex;
     width: 100%;
@@ -1113,6 +1196,7 @@ h1, .insights-heading h2 {
 .preview-heading h2,
 .overview-heading h3 {
     margin: 0;
+    overflow-wrap: anywhere;
 }
 
 .project-overview-header p:last-child {
@@ -1139,6 +1223,17 @@ h1, .insights-heading h2 {
     overflow: hidden;
     border: 1px solid var(--line);
     border-radius: 8px;
+}
+
+.project-empty {
+    display: grid;
+    justify-items: start;
+    gap: 8px;
+}
+
+.project-empty p {
+    margin: 0;
+    color: var(--text-body);
 }
 
 .project-file-table-head,

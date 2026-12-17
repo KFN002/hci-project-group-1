@@ -1,3 +1,5 @@
+import { escapeHtml } from "./format.js";
+
 /**
  * Downloads plain text as a browser file.
  *
@@ -32,7 +34,7 @@ export function printSummaryPdf(title, html) {
         <html>
         <head>
             <meta charset="utf-8">
-            <title>${title}</title>
+            <title>${escapeHtml(title)}</title>
             <style>
                 body { max-width: 760px; margin: 40px auto; color: #17201f; font: 14px/1.65 Georgia, serif; }
                 h1,h2,h3,h4 { color: #183f4b; line-height: 1.25; }
@@ -47,8 +49,10 @@ export function printSummaryPdf(title, html) {
 
     document.body.appendChild(frame);
     frame.onload = () => {
+        const cleanup = () => frame.remove();
+        frame.contentWindow.addEventListener("afterprint", cleanup, { once: true });
         frame.contentWindow.focus();
         frame.contentWindow.print();
-        setTimeout(() => frame.remove(), 1000);
+        setTimeout(cleanup, 60_000);
     };
 }
